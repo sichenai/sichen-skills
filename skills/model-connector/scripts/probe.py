@@ -5,14 +5,14 @@
 子命令：
   smoke           最简文本请求（默认）；--stream 用流式形态验证
   output-limit    验证 maxOutputTokens：先试 claimed（200 即收工），被拒才二分（上限 8 轮）
-  image           图片输入探针（内嵌 1x1 红色 PNG，问颜色；200=支持，4xx=不支持）
+  image           发送红色 PNG，分别报告请求被接受与颜色识别结果
   tool            工具调用探针（哑工具 get_weather，检查 tool_calls）
   input-limit     输入上限探针：超长 filler 触发 400，从错误体提取真实上限（ EXPERIMENTAL，
                   大 pad 有真实 token 成本，>50000 tokens 须加 --confirm）
   context-metadata 无 key 白拿 OpenRouter /models 的 context_length 元数据
 
 通用参数：--url --model --key（传 "-" 从 stdin 读，避免进 shell 历史/进程列表）
-安全门禁：--expect-domain <domain> 时，url 域名必须等于或为其子域，否则 exit 3 拒发（key 保护）。
+带 key 时必须核对独立确认的 HTTPS 主机和端口；携带凭证的请求不跟随重定向。
 
 429 纪律（内建，手动流程等价）：退避 2s→8s→30s，三次仍 429 即熔断（exit 4），
 result 标 "rate_limited_aborted"；429 永不计入上限边界。
@@ -34,7 +34,27 @@ import urllib.request
 import zlib
 
 BACKOFFS = [2, 8, 30]
-UA = "model-connector-probe/1.10"
+UA = "model-connector-probe/1.22"
+# Leave room for providers that count reasoning and the visible answer together.
+SHORT_REPLY_TOKENS = 256
+
+
+class NoCredentialRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep credentialed requests at the exact destination the user approved."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_request(request, key, timeout):
+    if key:
+        return urllib.request.build_opener(NoCredentialRedirect()).open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def diagnostic_text(data, key):
+    text = data.decode("utf-8", "replace")
+    return text.replace(key, "[redacted]") if key else text
 
 
 def emit(obj):
@@ -49,10 +69,10 @@ def http_json(url, key=None, payload=None, method=None, timeout=90):
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method=method or ("POST" if data else "GET"))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read().decode("utf-8", "replace")
+        with open_request(req, key, timeout) as resp:
+            return resp.status, diagnostic_text(resp.read(), key)
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+        return e.code, diagnostic_text(e.read(), key)
     except Exception as e:  # URLError/timeout/ssl/OSSysError 归并为网络层错误
         return 0, "network-error: %s" % e
 
@@ -64,11 +84,11 @@ def http_raw(url, key, payload, timeout=90, read_cap=8192):
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            head = resp.read(read_cap).decode("utf-8", "replace")
+        with open_request(req, key, timeout) as resp:
+            head = diagnostic_text(resp.read(read_cap), key)
             return resp.status, head
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
+        return e.code, diagnostic_text(e.read(), key)
     except Exception as e:
         return 0, "network-error: %s" % e
 
@@ -87,14 +107,18 @@ def with_backoff(fn):
 
 
 def check_domain(url, expect, allow_untrusted):
-    if not expect:
-        return True
-    host = re.sub(r":\d+$", "", urllib.parse.urlsplit(url).netloc.lower())
-    ok = host == expect.lower() or host.endswith("." + expect.lower())
-    if ok or allow_untrusted:
-        return True
-    emit({"gate": "domain_refused", "url_host": host, "expected": expect,
-          "detail": "url 域名不在 --expect-domain 内，拒发（key 保护）。确认无误可用 --allow-untrusted 显式放行"})
+    try:
+        target = urllib.parse.urlsplit(url)
+        expected = urllib.parse.urlsplit("//" + (expect or ""))
+        valid = (target.scheme == "https" and target.hostname and target.username is None
+                 and target.password is None and not target.fragment)
+        if valid and expected.hostname and target.hostname == expected.hostname:
+            if (target.port or 443) == (expected.port or 443):
+                return True
+    except ValueError:
+        pass
+    emit({"gate": "domain_refused", "expected": expect,
+          "detail": "请从发卡方清单或用户已确认的私有端点取得 HTTPS 主机和端口，传入 --expect-domain"})
     sys.exit(3)
 
 
@@ -127,26 +151,57 @@ def chat_payload(args, messages, extra=None):
     return p
 
 
+def assistant_text(raw, stream=False):
+    """Extract visible assistant output in the Chat Completions protocol."""
+    try:
+        response = json.loads(raw)
+        if response.get("error"):
+            return ""
+        message = response["choices"][0]["delta" if stream else "message"]
+        if message.get("role", "assistant") != "assistant":
+            return ""
+        content = message.get("content")
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return ""
+    if isinstance(content, list):
+        content = "".join(part["text"] for part in content
+                          if isinstance(part, dict) and part.get("type") == "text"
+                          and isinstance(part.get("text"), str))
+    return content.strip() if isinstance(content, str) else ""
+
+
+def completed_probe(name, status, passed, **details):
+    if passed:
+        result, code = "ok-200", 0
+    elif status == 429:
+        result, code = "rate_limited_aborted", 4
+    elif status == 200 or status == 0:
+        result, code = "inconclusive", 2
+    else:
+        result, code = "rejected-%d" % status, 1
+    if passed and details.get("mode") == "stream":
+        result = "ok-200-stream"
+    emit({"probe": name, "status_code": status, "result": result, **details})
+    sys.exit(code)
+
+
 # ---------------- 子命令 ----------------
 
 def cmd_smoke(args):
     check_domain(args.url, args.expect_domain, args.allow_untrusted)
     key = read_key(args)
-    msgs = [{"role": "user", "content": "你好"}]
+    msgs = [{"role": "user", "content": "请用一个词问好。"}]
     if args.stream:
         status, body = with_backoff(lambda: http_raw(args.url, key, chat_payload(args, msgs, {"stream": True}),
                                                      timeout=args.timeout))
-        ok = status == 200 and "data:" in body
-        emit({"probe": "smoke", "mode": "stream", "status_code": status,
-              "result": "ok-200-stream" if ok else ("rejected-%d" % status if status >= 400 else "inconclusive"),
-              "head": body[:400]})
-        sys.exit(0 if ok else (1 if status >= 400 else (4 if status == 429 else 2)))
-    status, body = with_backoff(lambda: http_json(args.url, key, chat_payload(args, msgs, {"max_tokens": 16}),
+        visible = any(assistant_text(line[5:], stream=True) for line in body.splitlines()
+                      if line.startswith("data:"))
+        completed_probe("smoke", status, status == 200 and visible, mode="stream")
+    status, body = with_backoff(lambda: http_json(args.url, key, chat_payload(args, msgs, {"max_tokens": SHORT_REPLY_TOKENS}),
                                                   timeout=args.timeout))
-    ok = status == 200
-    emit({"probe": "smoke", "status_code": status, "result": "ok-200" if ok else "rejected-%d" % status,
-          "body_excerpt": body[:400]})
-    sys.exit(0 if ok else (4 if status == 429 else 1))
+    reply = assistant_text(body)
+    completed_probe("smoke", status, status == 200 and bool(reply),
+                    has_reply=bool(reply), body_excerpt=reply[:160] if status == 200 else body[:400])
 
 
 def cmd_output_limit(args):
@@ -217,17 +272,19 @@ def cmd_image(args):
         {"type": "text", "text": "What color is this image? Reply with one word."},
         {"type": "image_url", "image_url": {"url": uri}},
     ]}]
-    status, body = with_backoff(lambda: http_json(args.url, key, chat_payload(args, msgs, {"max_tokens": 32}),
+    status, body = with_backoff(lambda: http_json(args.url, key, chat_payload(args, msgs, {"max_tokens": SHORT_REPLY_TOKENS}),
                                                   timeout=args.timeout))
     if status == 200:
-        emit({"probe": "image", "status_code": 200, "result": "ok-200", "body_excerpt": body[:400],
-              "detail": "注意核对回复是否正确识别红色；答非所问也计支持（接受即支持），但写入 quirks"})
-        sys.exit(0)
+        reply = assistant_text(body)
+        color = reply.casefold().strip(" .!。！\n\t")
+        correct = color in {"red", "红", "红色", "紅", "紅色"}
+        completed_probe("image", status, correct, request_accepted=True, identified=correct,
+                        body_excerpt=reply[:160])
     snippet = body[:300]
     unsupported = status == 404 and ("support" in snippet.lower() or "endpoint" in snippet.lower())
     emit({"probe": "image", "status_code": status, "result": "rejected-%d" % status,
           "unsupported_clear": unsupported, "body_excerpt": snippet})
-    sys.exit(1)
+    sys.exit(4 if status == 429 else (2 if status == 0 else 1))
 
 
 def cmd_tool(args):
@@ -325,7 +382,7 @@ def main():
             p.add_argument("--model", required=True)
         p.add_argument("--key", default=None, help="API key；传 - 从 stdin 读（推荐，避免进进程列表）")
         p.add_argument("--expect-domain", default=None, help="域名白名单门禁，如 api.deepseek.com")
-        p.add_argument("--allow-untrusted", action="store_true", help="显式放行域名门禁（中转端点用户确认后用）")
+        p.add_argument("--allow-untrusted", action="store_true", help=argparse.SUPPRESS)
         p.add_argument("--timeout", type=int, default=90)
 
     p = sub.add_parser("smoke", help="最简文本请求")

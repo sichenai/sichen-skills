@@ -4,9 +4,11 @@ on:
   push:
     paths:
       - "skills/model-connector/**"
+      - ".github/workflows/validate-registries.yml"
   pull_request:
     paths:
       - "skills/model-connector/**"
+      - ".github/workflows/validate-registries.yml"
   workflow_dispatch:
 
 jobs:
@@ -19,3 +21,4 @@ jobs:
           python3 skills/model-connector/scripts/validate_registry.py \
             skills/model-connector/models_registry.json
           python3 -m py_compile skills/model-connector/scripts/*.py
+          python3 -m unittest discover -s skills/model-connector/tests

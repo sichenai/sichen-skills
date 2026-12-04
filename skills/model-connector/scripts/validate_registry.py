@@ -17,16 +17,30 @@ import json
 import os
 import re
 import sys
+from datetime import date
+from urllib.parse import urlsplit
+
+from match_registry import norm, retirement_for
 
 CONFIDENCES = {"tested", "documented", "estimate"}
 DATE_RE = re.compile(r"^20\d{2}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[0-1]))?$")
 PROBE_INT_KEYS = {"outputTested", "outputRejected", "outputDocClaimed", "contextTotal"}
-PROBE_STR_KEYS = {"imageInput", "toolCall", "contextPolicy"}
+PROBE_STR_KEYS = {"smoke", "stream", "imageInput", "toolCall", "contextPolicy"}
 
 
 def host_of(url):
-    m = re.match(r"^https?://([^/:]+)", url or "")
-    return m.group(1).lower() if m else None
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.query or parts.fragment
+                or "\\" in parts.netloc or any(c.isspace() for c in url)):
+            return None
+        parts.port  # 显式检查端口格式。
+        return parts.hostname
+    except ValueError:
+        return None
 
 
 def check_entry(mid, m, errors, warns, where):
@@ -49,8 +63,13 @@ def check_entry(mid, m, errors, warns, where):
         errors.append(tag + " confidence 必须 ∈ %s" % sorted(CONFIDENCES))
     if not isinstance(m.get("aliases"), list) or not all(isinstance(a, str) for a in m.get("aliases", [])):
         errors.append(tag + " aliases 必须为字符串数组")
-    if not str(m.get("url", "")).startswith("https://"):
-        errors.append(tag + " url 必须 https")
+    if not host_of(m.get("url")):
+        errors.append(tag + " url 必须是有效的 HTTPS 端点")
+    elif (where == "public" or m.get("channel") != "private-relay") and urlsplit(m["url"]).port not in (None, 443):
+        errors.append(tag + " 官方端点须使用 HTTPS 默认端口")
+    if "channelAliases" in m and (not isinstance(m["channelAliases"], list)
+            or not all(isinstance(a, str) and a.strip() for a in m["channelAliases"])):
+        errors.append(tag + " channelAliases 必须为非空名称组成的数组")
     if m.get("confidence") == "tested" and not m.get("lastVerified"):
         warns.append(tag + " tested 条目建议补 lastVerified（分级探针判级依赖它）")
     lv = m.get("lastVerified")
@@ -69,13 +88,27 @@ def check_entry(mid, m, errors, warns, where):
             for k in probe:
                 if k not in PROBE_INT_KEYS and k not in PROBE_STR_KEYS:
                     warns.append(tag + " probe.%s 非标准键，确认 schema" % k)
+    checked = m.get("probeVerifiedOn", {})
+    if not isinstance(checked, dict):
+        errors.append(tag + " probeVerifiedOn 必须为对象")
+    else:
+        for name, checked_on in checked.items():
+            if not isinstance(probe, dict) or name not in probe:
+                errors.append(tag + " probeVerifiedOn.%s 缺对应探针结果" % name)
+            try:
+                if date.fromisoformat(checked_on).isoformat() != checked_on:
+                    raise ValueError
+            except (ValueError, TypeError):
+                errors.append(tag + " probeVerifiedOn.%s 须为有效 YYYY-MM-DD 日期" % name)
     quirks = m.get("quirks")
     if quirks is not None and (not isinstance(quirks, list) or not all(isinstance(q, str) for q in quirks)):
         errors.append(tag + " quirks 必须为字符串数组")
     alt = m.get("altProtocol")
     if alt is not None:
-        if not isinstance(alt, dict) or not alt.get("protocol") or not str(alt.get("url", "")).startswith("https://"):
+        if not isinstance(alt, dict) or not alt.get("protocol") or not host_of(alt.get("url")):
             errors.append(tag + " altProtocol 须含 protocol 与 https url")
+        elif (where == "public" or m.get("channel") != "private-relay") and urlsplit(alt["url"]).port not in (None, 443):
+            errors.append(tag + " 官方备用端点须使用 HTTPS 默认端口")
         elif not alt.get("status"):
             warns.append(tag + " altProtocol 建议带 status（documented-未实测 / tested）")
     ft, fc = m.get("freeTier"), m.get("freeTierCheckedOn")
@@ -89,15 +122,24 @@ def check_entry(mid, m, errors, warns, where):
 def check_collisions(models, errors):
     alias_owner = {}
     for mid, m in models.items():
-        for a in (m.get("aliases") or []):
-            na = re.sub(r"[\s\-]+", " ", a.strip().lower())
-            if na in alias_owner and alias_owner[na] != mid:
-                errors.append("alias 碰撞：%r 同时属于 %s 与 %s" % (a, alias_owner[na], mid))
-            alias_owner[na] = mid
-    for mid in models:
-        nm = re.sub(r"[\s\-]+", " ", mid.strip().lower())
-        if nm in alias_owner and alias_owner[nm] != mid:
-            errors.append("alias %r 与条目 id %r 冲突" % (alias_owner[nm], mid))
+        if not isinstance(m, dict):
+            continue
+        aliases = m.get("aliases", [])
+        for a in [mid, *(aliases if isinstance(aliases, list) else [])]:
+            if isinstance(a, str):
+                key = norm(a)
+                if key in alias_owner and alias_owner[key] != mid:
+                    errors.append("alias 碰撞：%r 同时属于 %s 与 %s" % (a, alias_owner[key], mid))
+                alias_owner[key] = mid
+    for mid, m in models.items():
+        if not isinstance(m, dict) or not isinstance(m.get("channelAliases"), list):
+            continue
+        for a in m["channelAliases"]:
+            owner = alias_owner.get(norm(a)) if isinstance(a, str) else None
+            if owner and owner != mid:
+                other = models[owner]
+                if (m.get("vendor"), m.get("channel")) == (other.get("vendor"), other.get("channel")):
+                    errors.append("channelAliases %r 在同一厂商渠道指向了不同型号" % a)
 
 
 def main():
@@ -122,11 +164,14 @@ def main():
         except (OSError, ValueError) as e:
             errors.append("[%s] JSON 解析失败: %s" % (where, e))
             continue
+        if not isinstance(data, dict):
+            errors.append("[%s] 注册表必须是对象" % where)
+            continue
         tables[where] = data
         if not data.get("version"):
             errors.append("[%s] 缺 version" % where)
         models = data.get("models")
-        if not isinstance(models, dict) or not models:
+        if not isinstance(models, dict) or (where == "public" and not models):
             errors.append("[%s] models 必须为非空对象" % where)
             continue
         td = data.get("trustedDomains") or {}
@@ -134,9 +179,15 @@ def main():
             td_public = (tables.get("public") or {}).get("trustedDomains") or {}
         for mid, m in models.items():
             check_entry(mid, m, errors, warns, where)
+            if not isinstance(m, dict):
+                continue
             host = host_of(m.get("url"))
             vendor = m.get("vendor")
-            allowed = td.get(vendor) or ([] if where == "public" else td_public.get(vendor) or [])
+            allowed = td.get(vendor) if where == "public" else td_public.get(vendor)
+            alt = m.get("altProtocol")
+            if isinstance(alt, dict) and host_of(alt.get("url")) not in (allowed or []):
+                (errors if where == "public" else warns).append(
+                    "[%s:%s] 备用协议域名未列入该厂商公共信任表" % (where, mid))
             if host and allowed and host not in allowed:
                 msg = "url 域名 %s 不在 trustedDomains[%s] 内" % (host, vendor)
                 (errors if where == "public" else warns).append(
@@ -147,12 +198,29 @@ def main():
                 warns.append("[local:%s] 厂商 %s 无任何白名单域名记录，按中转端点处理（发 key 前声明非官方域名）"
                              % (mid, vendor))
         check_collisions(models, errors)
-        for t in data.get("retiredModels") or []:
+        retired = data.get("retiredModels") or []
+        if not isinstance(retired, list):
+            errors.append("[retired] retiredModels 必须为数组")
+            continue
+        for t in retired:
+            if not isinstance(t, dict):
+                errors.append("[retired] 退役记录必须为对象")
+                continue
             for k in ("id", "reason", "retiredOn"):
                 if not t.get(k):
                     errors.append("[retired] 墓碑缺必填字段 " + k)
-            if t.get("recheckAfter") and not DATE_RE.match(t["recheckAfter"]):
+            if not isinstance(t.get("retiredOn"), str) or not DATE_RE.fullmatch(t["retiredOn"]):
+                errors.append("[retired] retiredOn 格式须 YYYY-MM[-DD]")
+            if t.get("recheckAfter") and not DATE_RE.fullmatch(str(t["recheckAfter"])):
                 errors.append("[retired] recheckAfter 格式须 YYYY-MM[-DD]")
+            if not isinstance(t.get("aliases", []), list) or not all(isinstance(a, str) for a in t.get("aliases", [])):
+                errors.append("[retired] aliases 必须为字符串数组")
+                continue
+            if not isinstance(t.get("id"), str):
+                continue
+            for mid, entry in models.items():
+                if isinstance(entry, dict) and isinstance(entry.get("modelId"), str) and retirement_for(mid, entry, [t]):
+                    errors.append("[%s:%s] 同一渠道中此型号同时列为在用和退役" % (where, mid))
         if where == "local" and tables.get("public"):
             pm = tables["public"].get("models") or {}
             for mid, m in models.items():

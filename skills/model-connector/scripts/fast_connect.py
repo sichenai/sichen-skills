@@ -1,32 +1,22 @@
 #!/usr/bin/env python3
-"""fast_connect.py — model-connector 一键接入编排器（v1.20，快速接入模式的执行器）。
+"""WorkBuddy 模型配置与验证。inspect / fix / verify / book / run 详见 --help。
 
-把「注册表匹配 → 宿主体检 → 修配置 → smoke 探针 → 宿主加载验证 → 注册表回写」
-压进一次 Bash 调用，agent 轮数从 40+ 压到 ≤10。纯标准库零依赖。
-
-用法:
-  fast_connect.py inspect <phrase>              # 匹配 + 宿主体检（零网络）
-  fast_connect.py fix <phrase> [--dry-run]      # 按注册表值修宿主条目（写前重读、写后读回）
-  fast_connect.py verify <phrase> [--image]     # smoke 探针（可选图片探针）+ 宿主加载检查
-  fast_connect.py book <phrase> [--backlog 文字] # 注册表回写 lastVerified/probe + 慢车道待办
-  fast_connect.py run <phrase> [--image] [--no-book] [--dry-run]  # 一键全链
-
-输出: stdout 单行 JSON（agent 友好）；summary 字段含人读摘要。
-安全:
-  - key 只从宿主配置读、经 stdin 传 probe.py，不进 argv / 不落盘 / 不打印
-  - 只改宿主目标条目的元数据字段（id/url/vendor/能力/上限），**绝不覆盖 apiKey / name**
-  - 域名白名单门禁透传 probe.py（--expect-domain 取注册表 url 域名）
-  - 写文件前重读比对（防并发覆盖），原子写（tempfile + rename）
+verify、run 会向经核对的 API 发送验证请求。--host-chat 另行启用无工具的
+WorkBuddy 实聊。只有目标模型的客户端回复得到确认，才报告 connected。
 """
-
 import argparse
 import copy
 import datetime
 import json
 import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
+
+import match_registry
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(HERE)
@@ -42,7 +32,7 @@ def emit(obj):
 
 
 def fail(step, detail, **kw):
-    emit({"ok": False, "step": step, "detail": detail, **kw})
+    emit({"ok": False, "step": step, "summary": detail, "detail": detail, **kw})
     sys.exit(1)
 
 
@@ -90,6 +80,8 @@ def file_sig(path):
 
 def read_stable(path):
     """稳定读：stat→read→stat 一致才返回（不一致重读一次）。返回 (data, sig)。"""
+    if not os.path.isfile(path):
+        fail("io", "配置文件不存在，请先定位宿主模型设置或使用参数卡")
     for _ in range(2):
         sig1 = file_sig(path)
         data = load_json(path)
@@ -110,12 +102,12 @@ def assert_not_modified(path, sig_entry, snapshot):
 
 def run_match(phrase):
     """调 match_registry.py，返回 (status, payload)。非零退出码也带 JSON 输出。"""
-    r = subprocess.run([sys.executable, os.path.join(HERE, "match_registry.py"), phrase],
-                       capture_output=True, text=True)
     try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "match_registry.py"), phrase, "--dir", SKILL_DIR],
+                           capture_output=True, text=True, timeout=10)
         return json.loads(r.stdout.strip().splitlines()[-1])
-    except Exception:
-        return {"status": "registry_unavailable", "detail": r.stdout[-200:] + r.stderr[-200:]}
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return {"status": "registry_unavailable", "detail": "注册表匹配未完成"}
 
 
 def locate_entry_layer(model_id):
@@ -123,22 +115,30 @@ def locate_entry_layer(model_id):
     local_p = os.path.join(SKILL_DIR, "models_registry.local.json")
     public_p = os.path.join(SKILL_DIR, "models_registry.json")
     for p in (local_p, public_p):
-        d = load_json(p)
-        if d and isinstance(d.get("models"), dict) and model_id in d["models"]:
-            return p, d
-    return public_p, load_json(public_p) or {"models": {}, "version": "0"}
+        if p == local_p and not os.path.exists(p):
+            continue
+        data = load_json(p)
+        if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+            fail("match", "注册表不可读，请先核对公共表和本地覆盖表")
+        if model_id in data["models"]:
+            return p, data
+    fail("match", "未找到指定的注册表条目", registryId=model_id)
 
 
 # ---------------- 宿主层 ----------------
 
+def check_host_shape(host):
+    if not isinstance(host, list) or any(
+            not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
+            or not entry["id"].strip() for entry in host):
+        fail("host_config", "无法识别 WorkBuddy 模型列表，请核对宿主和配置格式")
+    if len({entry["id"] for entry in host}) != len(host):
+        fail("host_config", "模型列表存在重复 id，请先确认对应条目")
+
+
 def find_host_entry(host, model_id):
-    """宿主条目按 id == 注册表 modelId 查找（id 原样透传铁律）。"""
-    if not isinstance(host, list):
-        return None
-    for m in host:
-        if isinstance(m, dict) and m.get("id") == model_id:
-            return m
-    return None
+    check_host_shape(host)
+    return next((m for m in host if m["id"] == model_id), None)
 
 
 def diagnose(reg, host_entry):
@@ -166,20 +166,20 @@ def apply_fix(reg, host, host_path, dry_run, sig_entry):
     created = entry is None
     if created:
         entry = {"id": model_id, "name": model_id, "apiKey": ""}
-        host = list(host) + [entry] if isinstance(host, list) else [entry]
+        host = host + [entry]
     changed = []
     for f in META_FIELDS:
         exp = reg.get(f)
         if exp is not None and entry.get(f) != exp:
             changed.append({"field": f, "from": entry.get(f), "to": exp})
             entry[f] = exp
-    if dry_run:
+    if dry_run or not (created or changed):
         return host, changed, created
     assert_not_modified(host_path, sig_entry, snapshot)
     atomic_write_json(host_path, host)
     back = load_json(host_path)
-    if back is None:
-        fail("fix", "写后读回失败（文件不可解析）")
+    if back != host:
+        fail("fix", "写后配置与预期不符，请重新检查宿主中的条目")
     return back, changed, created
 
 
@@ -191,57 +191,110 @@ def run_probe(subcmd, url, model_id, key, expect_domain, timeout=90):
            "--url", url, "--model", model_id, "--key", "-", "--timeout", str(timeout)]
     if expect_domain:
         cmd += ["--expect-domain", expect_domain]
-    r = subprocess.run(cmd, input=key + "\n", capture_output=True, text=True)
     try:
+        r = subprocess.run(cmd, input=key + "\n", capture_output=True, text=True, timeout=timeout)
         payload = json.loads(r.stdout.strip().splitlines()[-1])
-    except Exception:
-        payload = {"result": "script-error", "stdout": r.stdout[-200:], "stderr": r.stderr[-200:]}
+    except subprocess.TimeoutExpired:
+        return False, {"result": "timeout"}
+    except (OSError, ValueError, IndexError):
+        return False, {"result": "script-error"}
     return r.returncode == 0, payload
 
 
-def host_load_check(model_id):
-    """宿主加载验证：codebuddy --help 列表找 custom-local:<id>。CLI 不可用仅警告。"""
-    # WorkBuddy CLI 的 dist 只带 lite-wb bundle：外部终端裸跑秒崩 MODULE_NOT_FOUND，
-    # 必须显式带 env（App 内部自带该变量，注入对 App 内无副作用）。
-    env = dict(os.environ, CODEBUDDY_FORCE_LITE_WB_BUNDLE="1")
+def run_cli(args, cwd, timeout):
+    return subprocess.run(["codebuddy"] + args, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, cwd=cwd, timeout=timeout,
+                          env=dict(os.environ, CODEBUDDY_FORCE_LITE_WB_BUNDLE="1"))
+
+
+def host_evidence(model_id, host_path, request_chat):
+    load = {"checked": False, "loaded": None}
+    chat = {"checked": False, "verified": False, "detail": "未请求客户端实聊"}
+    if os.path.realpath(host_path) != os.path.realpath(DEFAULT_HOST):
+        load["detail"] = "指定的配置文件是否由当前 CLI 加载尚未确认"
+        return load, chat
+    selector = "custom-local:" + model_id
     try:
-        r = subprocess.run(["codebuddy", "--help"], capture_output=True, text=True,
-                           timeout=30, env=env)
-        out = r.stdout + r.stderr
-        if r.returncode != 0 and "Cannot find module" in out:
-            return {"checked": False, "loaded": None,
-                    "detail": "CLI bundle 缺失（App 更新后常见，属环境坑非配置坑）：宿主加载验证降级为待补并登记 backlog，勿在接入会话内排障宿主"}
-        loaded = ("custom-local:" + model_id) in out
-        return {"checked": True, "loaded": loaded,
-                "detail": "CLI 列表已确认加载" if loaded else "CLI 列表未见该条目（可能未加载或 CLI 版本差异）"}
-    except Exception as e:
-        return {"checked": False, "loaded": None, "detail": "codebuddy CLI 不可用，跳过宿主加载检查: %s" % e}
+        with tempfile.TemporaryDirectory() as cwd:
+            help_run = run_cli(["--help"], cwd, 30)
+            if help_run.returncode:
+                load["detail"] = "CLI 自检失败"
+                return load, chat
+            help_text = help_run.stdout + help_run.stderr
+            # 不能让同前缀的另一个型号成为当前型号的加载证据。
+            loaded = selector in re.findall(r'custom-local:[^\s,;|)\]\x22\x27]+', help_text)
+            load.update(checked=True, loaded=loaded,
+                        detail="CLI 已列出目标模型" if loaded else "CLI 列表未见目标模型")
+            if not request_chat or not loaded:
+                return load, chat
+            marker = "MC-" + secrets.token_hex(4)
+            args = ["-p", "--model", selector, "--tools", "", "--strict-mcp-config",
+                    "--no-session-persistence", "--output-format", "stream-json", "--verbose",
+                    "--system-prompt", "Reply exactly as requested in plain text.",
+                    "Reply with exactly this text: " + marker]
+            response = run_cli(args, cwd, 90)
+    except (OSError, subprocess.TimeoutExpired):
+        if load["checked"]:
+            chat["detail"] = "客户端实聊未完成或超时"
+        else:
+            load["detail"] = "CLI 不可用或自检超时"
+        return load, chat
+    chat.update(checked=True, detail="客户端未返回可核对的目标模型回复")
+    if response.returncode:
+        return load, chat
+    events = []
+    for line in response.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    for event in events:
+        if event.get("type") != "assistant" or event.get("parent_tool_use_id"):
+            continue
+        msg = event.get("message") or {}
+        if not isinstance(msg, dict) or msg.get("model") not in (selector, model_id):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        reply = "".join(c.get("text", "") for c in content
+                        if isinstance(c, dict) and c.get("type") == "text")
+        if (reply.strip() == marker and result.get("subtype") == "success"
+                and result.get("is_error") is False):
+            chat.update(verified=True, detail="已收到目标模型在客户端的测试回复")
+    return load, chat
 
 
 # ---------------- 回写层 ----------------
 
-def book_registry(reg, model_id, probe_results, backlog_text):
-    """注册表回写 lastVerified/probe；写前重读比对（同 apply_fix 防并发口径）。"""
-    path, data = locate_entry_layer(model_id)
-    if not data or model_id not in (data.get("models") or {}):
-        fail("book", "目标条目不在任何注册表层，无法回写（应先走读文档流程收录）")
-    snapshot = copy.deepcopy(data)  # 内容快照（修改前冻结）
+def book_registry(registry_id, observed, probe_results, backlog_text):
+    """逐项记录验证结果，不能用一次短对话刷新整个模型的验证日期。"""
+    path, data = locate_entry_layer(registry_id)
+    entry = (data.get("models") or {}).get(registry_id)
+    if not entry or entry != observed:
+        fail("book", "探测期间注册表条目已发生变化，请核对后重试")
+    if not isinstance(probe_results, dict) or not probe_results or not all(
+            k in ("smoke", "imageInput") and v == "ok-200" for k, v in probe_results.items()):
+        fail("book", "只可登记本次有效文本或图片回复的实际通过结果")
+    if entry.get("modelId") == "REPLACE-WITH-ENDPOINT-ID":
+        return {"skipped": "用户专属接入点的结果不写入共有模板"}
+    snapshot = copy.deepcopy(data)
     sig_entry = file_sig(path)
-    entry = data["models"][model_id]
     today = datetime.date.today().isoformat()
-    entry["lastVerified"] = today
-    probe = entry.setdefault("probe", {})
-    for k, v in probe_results.items():
-        probe[k] = v
-    note = entry.get("verifiedBy") or ""
-    entry["verifiedBy"] = (note + " | fast_connect %s 复验：%s" % (
-        today, "、".join("%s %s" % (k, v) for k, v in probe_results.items()))).strip(" |")
+    entry.setdefault("probe", {}).update(probe_results)
+    dates = entry.setdefault("probeVerifiedOn", {})
+    dates.update({k: today for k in probe_results})
     # version bump
-    ver = data.get("version") or "0"
-    data["version"] = ver.split(".")[0] + "." + str(int(ver.split(".")[-1]) + 1 if ver.split(".")[-1].isdigit() else 1)
+    version = str(data.get("version") or "0")
+    prefix, dot, revision = version.rpartition(".")
+    data["version"] = (prefix + "." + str(int(revision) + 1)
+                       if dot and revision.isdigit() else version + ".1")
     assert_not_modified(path, sig_entry, snapshot)
     atomic_write_json(path, data)
-    out = {"registry_path": path, "lastVerified": today, "version": data["version"]}
+    out = {"registry_path": path, "probeVerifiedOn": {k: today for k in probe_results}, "version": data["version"]}
     if backlog_text:
         bl = os.path.join(SKILL_DIR, "curation_backlog.md")
         try:
@@ -250,210 +303,220 @@ def book_registry(reg, model_id, probe_results, backlog_text):
         except FileNotFoundError:
             base = "# model-connector 慢车道待办（curation backlog）\n\n"
         atomic_write_text(bl, base + "- %s | %s | %s | 下次接入同厂商 / 用户点名 / 定期清理\n"
-                          % (today, model_id, backlog_text.strip()))
+                          % (today, registry_id, backlog_text.strip()))
         out["backlog"] = "appended"
     return out
 
 
 # ---------------- 子命令 ----------------
 
-def resolve(phrase, entry_id=None):
-    if entry_id:
-        _, data = locate_entry_layer(entry_id)
-        if data and entry_id in (data.get("models") or {}):
-            return data["models"][entry_id]
-        fail("match", "--id 指定的条目不在注册表: %s" % entry_id)
-    m = run_match(phrase)
-    st = m.get("status")
-    if st != "unique":
-        emit({"ok": False, "step": "match", "status": st, "match": m,
-              "detail": {"ambiguous": "多条命中，agent 单条提问让用户二选一",
-                         "miss": "0 命中，退回读文档全流程",
-                         "tombstone": "墓碑短路，转免费发现层",
-                         "disabled": "渠道已停用，转免费发现层/读文档",
-                         "registry_unavailable": "注册表不可用，视同 0 命中"}.get(st, "非唯一命中，转人工分流")})
-        sys.exit(1)
-    return m["hits"][0]["entry"]
+def resolve(args):
+    registry_id = args.id
+    if not registry_id:
+        match = run_match(args.phrase)
+        if match.get("status") != "unique":
+            fail("match", "请根据注册表匹配结果选择模型或核对官方文档",
+                 status=match.get("status"), match=match)
+        registry_id = match["hits"][0]["id"]
+    path, layer = locate_entry_layer(registry_id)
+    reg = (layer.get("models") or {}).get(registry_id)
+    if not isinstance(reg, dict) or reg.get("tombstone"):
+        fail("match", "未找到可用的注册表条目", registryId=registry_id)
+    public = load_json(os.path.join(SKILL_DIR, "models_registry.json"))
+    if not isinstance(public, dict) or not isinstance(public.get("models"), dict):
+        fail("match", "公共注册表不可读")
+    if os.path.basename(path) == "models_registry.local.json" and reg.get("channel") != "private-relay":
+        official = public["models"].get(registry_id)
+        if official and official.get("vendor") != reg.get("vendor"):
+            fail("channel", "本地覆盖条目改变了原有渠道厂商，请为新渠道另建登记项")
+    local_table = load_json(os.path.join(SKILL_DIR, "models_registry.local.json")) or {}
+    retired = public.get("retiredModels", []) + local_table.get("retiredModels", [])
+    if match_registry.retirement_for(registry_id, reg, retired):
+        fail("match", "目标模型已退役", registryId=registry_id)
+    return registry_id, reg, public, os.path.basename(path) == "models_registry.local.json"
 
 
-def domain_of(url):
-    """解析 url 域名；解析失败 fail-fast——不在无门禁下把 key 发出去（10/21 复审 P3）。"""
+def endpoint(url):
     try:
-        from urllib.parse import urlparse
-        netloc = urlparse(url).netloc
-    except Exception:
-        netloc = ""
-    if not netloc:
-        fail("domain", "注册表 url 无法解析出域名，拒绝在无门禁下发 key: %r" % url)
-    return netloc
+        parsed = urlsplit(url)
+        port = parsed.port
+        if (parsed.scheme == "https" and parsed.hostname and parsed.username is None
+                and parsed.password is None and not parsed.fragment and not parsed.query
+                and not re.search(r"[\s\\]", url)):
+            return parsed.hostname.lower(), port or 443
+    except (TypeError, ValueError):
+        pass
+    fail("domain", "模型端点须为有效的 HTTPS 地址；凭据应独立配置")
 
 
-def cmd_inspect(args):
-    reg = resolve(args.phrase, getattr(args, "id", None))
-    host_path = os.path.expanduser(args.host_config)
-    host = load_json(host_path)
-    if host is None:
-        fail("inspect", "宿主配置不可读: %s" % host_path)
-    entry = find_host_entry(host, reg["modelId"])
-    defects = diagnose(reg, entry)
-    emit({"ok": True, "step": "inspect", "modelId": reg["modelId"], "confidence": reg.get("confidence"),
-          "lastVerified": reg.get("lastVerified"), "host_entry_found": entry is not None,
-          "defects": defects, "host_config": host_path,
-          "summary": "宿主条目 %s，缺陷 %d 处：%s" % (
-              "存在" if entry else "缺失", len(defects),
-              "、".join(d["field"] for d in defects) or "无")})
+def trusted_domain(reg, public, local, confirmed_url, preview=False):
+    url = reg.get("url")
+    host, port = endpoint(url)
+    if reg.get("channel") == "private-relay":
+        if not local or (not preview and confirmed_url != url):
+            fail("domain", "私有中转需要确认本地条目对应的完整端点", confirmation_required=True)
+        authority = "[" + host + "]" if ":" in host else host
+        return authority if port == 443 else authority + ":" + str(port)
+    if reg.get("channel") not in ("direct", "cloud-hosted") or not reg.get("keyIssuer"):
+        fail("domain", "缺少已识别的渠道类型或密钥发行方")
+    allowed = public.get("trustedDomains", {}).get(reg.get("vendor"), [])
+    if port != 443 or host not in allowed:
+        fail("domain", "端点不在该渠道的公共可信域名清单")
+    return host
 
 
-def cmd_fix(args):
-    reg = resolve(args.phrase, getattr(args, "id", None))
-    host_path = os.path.expanduser(args.host_config)
-    host, sig0 = read_stable(host_path)
-    if host is None:
-        fail("fix", "宿主配置不可读: %s" % host_path)
-    new_host, changed, created = apply_fix(reg, host, host_path, args.dry_run, sig0)
-    need_key = created and not (find_host_entry(new_host or [], reg["modelId"]) or {}).get("apiKey", "")
-    emit({"ok": True, "step": "fix", "modelId": reg["modelId"], "created": created,
-          "dry_run": args.dry_run, "changed": changed,
-          "need_key": need_key,
-          "summary": "%s条目 %s：%s%s" % (
-              "新建" if created else "修正", reg["modelId"],
-              "、".join("%s %s→%s" % (c["field"], c["from"], c["to"]) for c in changed) or "无需改动",
-              "；apiKey 为空需用户补" if need_key else "")})
+def channel_endpoint(url):
+    # 允许补全 Chat Completions 后缀，同时保留区分订阅与按量付费的基础路径。
+    origin = endpoint(url)
+    path = urlsplit(url).path.rstrip("/")
+    suffix = "/chat/completions"
+    if path.endswith(suffix):
+        path = path[:-len(suffix)]
+    return origin, path
 
 
-def cmd_verify(args):
-    reg = resolve(args.phrase, getattr(args, "id", None))
-    host_path = os.path.expanduser(args.host_config)
-    host = load_json(host_path)
-    entry = find_host_entry(host or [], reg["modelId"]) if host is not None else None
-    key = (entry or {}).get("apiKey") or ""
-    if not key:
-        fail("verify", "宿主条目缺 apiKey（新建条目需先由用户补 key）", need_key=True)
-    domain = domain_of(reg["url"])
-    ok_s, smoke = run_probe("smoke", reg["url"], reg["modelId"], key, domain)
-    results = {"smoke": smoke.get("result")}
-    ok = ok_s
-    if args.image:
-        ok_i, img = run_probe("image", reg["url"], reg["modelId"], key, domain)
-        results["imageInput"] = img.get("result")
-        if img.get("body_excerpt"):
-            results["imageBody"] = img["body_excerpt"][:160]
-        ok = ok and ok_i
-    load = host_load_check(reg["modelId"])
-    emit({"ok": ok, "step": "verify", "modelId": reg["modelId"], "probes": results,
-          "host_load": load, "smoke": smoke,
-          "summary": "探针：%s；宿主加载：%s" % (
-              "、".join("%s %s" % (k, v) for k, v in results.items()),
-              load["detail"])})
+def runtime_entry(reg, endpoint_id):
+    if reg.get("modelId") == "REPLACE-WITH-ENDPOINT-ID":
+        if not endpoint_id or not re.fullmatch(r"ep-[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*", endpoint_id):
+            fail("model", "请提供火山方舟控制台中该模型的真实接入点 ID", need_endpoint_id=True)
+        return dict(reg, modelId=endpoint_id)
+    if endpoint_id:
+        fail("model", "此条目使用固定的模型 ID")
+    if not isinstance(reg.get("modelId"), str) or not reg["modelId"].strip():
+        fail("model", "目标模型缺少有效的 API 模型 ID")
+    return reg
 
 
-def cmd_book(args):
-    reg = resolve(args.phrase, getattr(args, "id", None))
-    results = {}
-    if args.probe_results:
-        try:
-            results = json.loads(args.probe_results)
-        except Exception:
-            fail("book", "--probe-results 不是合法 JSON")
-    out = book_registry(reg, reg["modelId"], results, args.backlog)
-    emit({"ok": True, "step": "book", "modelId": reg["modelId"], "book": out,
-          "summary": "注册表已回写（%s，version %s）%s" % (
-              out["registry_path"], out["version"],
-              "，慢车道待办已登记" if out.get("backlog") else "")})
-
-
-def cmd_run(args):
-    reg = resolve(args.phrase, getattr(args, "id", None))
-    host_path = os.path.expanduser(args.host_config)
-    host, sig0 = read_stable(host_path)  # 入口稳定读：sig0 覆盖「读入→写入」全程防并发
-    if host is None:
-        fail("run", "宿主配置不可读: %s" % host_path)
-    entry = find_host_entry(host, reg["modelId"])
-    defects = diagnose(reg, entry)
-    created = entry is None
-    changed = []
-    if defects and not args.dry_run:
-        host, changed, created = apply_fix(reg, host, host_path, False, sig0)
-    elif defects:
-        changed = [{"field": d["field"], "from": d["current"], "to": d["expected"]} for d in defects]
-
-    steps = {"inspect": {"defects": defects}}
-    if args.dry_run:
-        emit({"ok": True, "step": "run", "dry_run": True, "modelId": reg["modelId"],
-              "planned_fix": changed, "summary": "dry-run：将修 %d 处，不发探针不回写" % len(changed)})
-        return
-
-    key = (find_host_entry(load_json(host_path) or [], reg["modelId"]) or {}).get("apiKey") or ""
-    if not key:
-        emit({"ok": False, "step": "run", "modelId": reg["modelId"], "need_key": True,
-              "fix_applied": changed,
-              "summary": "配置已修好但 apiKey 为空——请用户提供 key 后补 verify/book（或走合并提问）"})
-        return
-
-    domain = domain_of(reg["url"])
-    ok_s, smoke = run_probe("smoke", reg["url"], reg["modelId"], key, domain)
-    probe_results = {"smoke": smoke.get("result")}
-    ok = ok_s
-    if args.image:
-        ok_i, img = run_probe("image", reg["url"], reg["modelId"], key, domain)
-        probe_results["imageInput"] = img.get("result")
-        ok = ok and ok_i
-    load = host_load_check(reg["modelId"])
-    steps["verify"] = {"probes": probe_results, "host_load": load}
-
-    book_out = None
-    if ok and not args.no_book:
-        book_out = book_registry(reg, reg["modelId"], probe_results, args.backlog)
-        steps["book"] = book_out
-
-    emit({"ok": ok, "step": "run", "modelId": reg["modelId"], "created": created,
-          "fix_applied": changed, "probes": probe_results, "host_load": load, "book": book_out,
-          "summary": "%s｜修 %d 处｜探针 %s｜宿主加载 %s｜回写 %s" % (
-              reg["modelId"], len(changed),
-              "、".join("%s %s" % (k, v) for k, v in probe_results.items()),
-              load.get("detail"), "已回写" if book_out else ("跳过" if args.no_book else "未回写（探针未全过）"))})
+def verify(reg, host_path, host_entry, domain, args):
+    key = host_entry.get("apiKey") if host_entry else None
+    if not isinstance(key, str) or not key.strip():
+        fail("verify", "请在宿主本地填入该渠道的凭证", need_key=True)
+    if host_entry.get("url") != reg["url"]:
+        fail("verify", "宿主条目与选定渠道端点不一致，请先检查并修正配置")
+    smoke_ok, smoke = run_probe("smoke", reg["url"], reg["modelId"], key, domain)
+    probes = {"smoke": smoke.get("result")}
+    image_ok = True
+    if args.image and smoke_ok:
+        image_ok, image = run_probe("image", reg["url"], reg["modelId"], key, domain)
+        probes["imageInput"] = image.get("result")
+    load, chat = host_evidence(reg["modelId"], host_path, args.host_chat and smoke_ok)
+    if not smoke_ok:
+        # 限流、临时服务故障、缺少有效回复等只能说明这一轮缺乏连接证据。
+        http_status = smoke.get("status_code")
+        rejected = (isinstance(http_status, int) and 400 <= http_status < 500
+                    and http_status not in (408, 409, 425, 429))
+        status = "api_probe_failed" if rejected else "api_inconclusive"
+    elif not image_ok:
+        status = "capability_unverified"
+    elif chat["verified"]:
+        status = "connected"
+    elif load["loaded"]:
+        status = "host_loaded"
+    else:
+        status = "api_verified"
+    summaries = {"api_probe_failed": "端点已明确拒绝文本请求",
+                 "api_inconclusive": "本次未能确认文本接口可用",
+                 "capability_unverified": "文本有效，图片识别能力尚未确认",
+                 "connected": "已收到指定模型在 WorkBuddy 中的测试回复",
+                 "host_loaded": "文本有效，WorkBuddy 已列出目标，客户端实聊待确认",
+                 "api_verified": "文本有效，客户端加载和实聊待确认"}
+    return {"ok": status == "connected", "status": status, "summary": summaries[status],
+            "api_verified": smoke_ok, "probes": probes, "host_load": load, "host_chat": chat}
 
 
 def main():
-    ap = argparse.ArgumentParser(description="model-connector 一键接入编排器")
-    ap.add_argument("--host-config", default=DEFAULT_HOST)
+    ap = argparse.ArgumentParser(description="WorkBuddy 接入配置与分层验证")
+    ap.add_argument("--host-config", default=DEFAULT_HOST, help="WorkBuddy 模型列表 JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p = sub.add_parser("inspect", help="匹配 + 宿主体检（零网络）")
-    p.add_argument("phrase")
-    p.add_argument("--id", default=None, help="直接指定注册表条目 id（ambiguous 二选一后用）")
-    p.set_defaults(fn=cmd_inspect)
-
-    p = sub.add_parser("fix", help="按注册表值修宿主条目")
-    p.add_argument("phrase")
-    p.add_argument("--id", default=None)
-    p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(fn=cmd_fix)
-
-    p = sub.add_parser("verify", help="smoke 探针 + 宿主加载检查")
-    p.add_argument("phrase")
-    p.add_argument("--id", default=None)
-    p.add_argument("--image", action="store_true")
-    p.set_defaults(fn=cmd_verify)
-
-    p = sub.add_parser("book", help="注册表回写 + 慢车道待办")
-    p.add_argument("phrase")
-    p.add_argument("--id", default=None)
-    p.add_argument("--probe-results", default="{}", help='JSON 如 {"smoke":"ok-200"}')
-    p.add_argument("--backlog", default=None)
-    p.set_defaults(fn=cmd_book)
-
-    p = sub.add_parser("run", help="一键全链 inspect→fix→verify(smoke)→book")
-    p.add_argument("phrase")
-    p.add_argument("--id", default=None)
-    p.add_argument("--image", action="store_true")
-    p.add_argument("--no-book", action="store_true")
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--backlog", default=None)
-    p.set_defaults(fn=cmd_run)
-
+    for command, help_text in (
+            ("inspect", "只读检查条目"), ("fix", "按登记值修正宿主配置"),
+            ("verify", "测试 API 并检查宿主是否加载"), ("run", "检查、修正并验证"),
+            ("book", "登记本次已确认的探针结果")):
+        parser = sub.add_parser(command, help=help_text)
+        parser.add_argument("phrase")
+        parser.add_argument("--id", help="消除歧义，选择注册表条目键")
+        if command != "book":
+            parser.add_argument("--endpoint-id", help="方舟账号中该模型的真实 ep- 接入点")
+            parser.add_argument("--confirm-channel-url", help="用户已核对本地官方条目的发卡方、套餐及完整端点")
+            parser.add_argument("--confirm-relay-url", help="用户已明确确认的私有中转完整 HTTPS 端点")
+        if command in ("fix", "run"):
+            parser.add_argument("--dry-run", action="store_true")
+        if command in ("verify", "run"):
+            parser.add_argument("--image", action="store_true")
+            parser.add_argument("--host-chat", action="store_true", help="用户同意后，另发一次无工具客户端对话")
+        if command in ("book", "run"):
+            parser.add_argument("--backlog")
+        if command == "run":
+            parser.add_argument("--no-book", action="store_true")
+        if command == "book":
+            parser.add_argument("--probe-results", required=True, help="本次实测通过项的 JSON 对象")
     args = ap.parse_args()
-    args.fn(args)
+    registry_id, observed, public, local = resolve(args)
+    if args.cmd == "book":
+        try:
+            results = json.loads(args.probe_results)
+        except ValueError:
+            fail("book", "探针结果必须是 JSON 对象")
+        saved = book_registry(registry_id, observed, results, args.backlog)
+        emit({"ok": True, "step": "book", "registryId": registry_id, "book": saved,
+              "summary": saved.get("skipped", "已登记本次通过的验证项")})
+        return
+
+    if observed.get("protocol") != "openai-compatible" or observed.get("auth") != "Bearer":
+        fail("protocol", "该端点协议或鉴权方式需要对应的客户端适配，请按厂商资料提供参数卡")
+    reg = runtime_entry(observed, args.endpoint_id)
+    preview = args.cmd == "inspect" or getattr(args, "dry_run", False)
+    domain = trusted_domain(reg, public, local, args.confirm_relay_url, preview)
+    official = public["models"].get(registry_id, {})
+    # 本地独立登记的官方套餐可以沿用公共厂商域名，但发卡方、套餐和端点仍需逐项核对。
+    distinct_channel = (local and reg["channel"] != "private-relay" and
+                        any(observed.get(k) != official.get(k) for k in ("keyIssuer", "channel", "url")))
+    needs_channel_confirmation = distinct_channel and args.confirm_channel_url != reg["url"]
+    if needs_channel_confirmation and not preview:
+        fail("channel", "请核对本地官方条目的密钥发行方和套餐，并确认对应的完整端点",
+             confirmation_required=True, keyIssuer=reg["keyIssuer"], url=reg["url"])
+    host_path = os.path.expanduser(args.host_config)
+    host, sig = read_stable(host_path)
+    host_entry = find_host_entry(host, reg["modelId"])
+    report = {"step": args.cmd, "registryId": registry_id, "modelId": reg["modelId"]}
+    if needs_channel_confirmation:
+        report.update(channel_confirmation_required=True, keyIssuer=reg["keyIssuer"], url=reg["url"])
+    if preview and reg["channel"] == "private-relay" and args.confirm_relay_url != reg["url"]:
+        report["relay_confirmation_required"] = True
+    if host_entry and host_entry.get("apiKey") and host_entry.get("url") != reg["url"]:
+        old_url = host_entry.get("url")
+        if not old_url or channel_endpoint(old_url) != channel_endpoint(reg["url"]):
+            fail("channel", "已有条目的凭证对应另一渠道或套餐，请在宿主本地核对端点并重新指定凭证")
+    if args.cmd == "inspect":
+        defects = diagnose(reg, host_entry)
+        emit(dict(report, ok=True, host_entry_found=host_entry is not None, defects=defects,
+                  host_config=host_path, confidence=reg.get("confidence"), lastVerified=reg.get("lastVerified"),
+                  summary="已检查目标条目，发现 %d 项待补或差异" % len(defects)))
+        return
+    if args.cmd in ("fix", "run"):
+        host, changes, created = apply_fix(reg, host, host_path, args.dry_run, sig)
+        host_entry = find_host_entry(host, reg["modelId"])
+        need_key = not bool(host_entry.get("apiKey"))
+        if args.cmd == "fix" or args.dry_run:
+            emit(dict(report, ok=True, dry_run=args.dry_run, created=created, changed=changes,
+                      planned_fix=changes if args.dry_run else [], need_key=need_key,
+                      summary=("配置预览" if args.dry_run else "配置已核对") + ("，待在客户端填写凭证" if need_key else "")))
+            return
+        report.update(created=created, fix_applied=changes)
+        if need_key:
+            fail("run", "已准备本地配置，待在宿主填入凭证", status="needs_key", need_key=True,
+                 registryId=registry_id, modelId=reg["modelId"], fix_applied=changes)
+    result = verify(reg, host_path, host_entry, domain, args)
+    report.update(result)
+    if args.cmd == "run":
+        passed = {k: v for k, v in result["probes"].items() if v == "ok-200"}
+        report["book"] = (book_registry(registry_id, observed, passed, args.backlog)
+                          if passed and not args.no_book else None)
+    emit(report)
+    if result["status"] == "api_probe_failed":
+        sys.exit(1)
+    if not result["ok"]:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

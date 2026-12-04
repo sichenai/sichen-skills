@@ -1,146 +1,131 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""model-connector 双层注册表匹配脚本（SKILL.md Step 0 的可执行版，手动流程等价）。
+"""按精确型号、发卡渠道或品牌匹配公共和本地注册表，输出一行 JSON。
 
 用法：python3 match_registry.py "用户口语模型名" [--dir SKILL目录]
-默认 --dir = 本脚本所在目录的上一级（即 skill 根目录）。
-
-流程：加载公共表 → local 覆盖合并（条目级整体替换）→ 墓碑短路 → 规范化（小写、
-空格/连字符统一）→ 子串匹配（用户词 ∈ 条目 id 或 alias）→ 唯一命中/多命中/未命中分流。
-
-退出码：0=唯一命中 1=未命中（退回读文档全流程） 2=多命中（单条追问二选一）
-3=墓碑命中（不预填不追问 key，转免费发现层） 4=注册表不可读（视同 0 命中退回读文档）
-5=条目级停用命中（厂商/渠道已停用，tombstone:true；不预填不追问 key，转免费发现层或读文档）
-输出：stdout 单行 JSON。
+退出码：0=唯一可用条目，1=未命中，2=需要选型号或渠道，3=渠道已退役，
+4=注册表不可读，5=本地渠道停用。
 """
 
 import argparse
 import json
-import os
+from pathlib import Path
 import re
 import sys
 
 
-def norm(s):
-    return re.sub(r"[\s\-]+", " ", s.strip().lower())
+def norm(value):
+    return re.sub(r"[\s\-]+", " ", value.strip().casefold())
 
 
-def load_json(path):
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+LEAD_WORDS = re.compile(r"^(?:帮我|帮忙|给我|请|接入到|接入|接|配置|配|连接|连|切换|换|使用|用)\s*")
+TRAIL_WORDS = re.compile(r"\s*(?:这个模型|大模型|模型|api|渠道|端点)$", re.I)
+
+
+def normalize_query(phrase):
+    query = phrase.strip().rstrip("。！？!?,，").strip()
+    while query:
+        stripped = TRAIL_WORDS.sub("", LEAD_WORDS.sub("", query)).strip()
+        if stripped == query:
+            break
+        query = stripped
+    return norm(query)
+
+
+def names(mid, entry):
+    return [mid, entry.get("modelId", ""), *entry.get("aliases", []), *entry.get("channelAliases", [])]
+
+
+def retirement_for(mid, entry, retirements):
+    """退役公告只适用于对应厂商渠道。自托管部署的可用性由该端点决定。"""
+    if entry.get("channel") == "private-relay":
         return None
+    ids = {norm(mid), norm(entry.get("modelId", ""))}
+    for record in retirements:
+        if entry.get("vendor") == record.get("vendor"):
+            if any(norm(name) in ids for name in [record["id"], *record.get("aliases", [])]):
+                return record
+    return None
 
 
-LEAD_WORDS = ["帮我", "帮忙", "给我", "请", "接入", "接", "接入到", "配置", "配", "连接", "连", "换", "切换", "用", "使用"]
-TRAIL_WORDS = ["模型", "大模型", "这个模型", "api", "渠道", "端点"]
-
-
-def strip_colloquial(phrase):
-    """剥离常见动词/客套前后缀（如「接 mimo pro」→「mimo pro」）。只剥一轮，防误伤。"""
-    p = phrase
-    changed = True
-    while changed:
-        changed = False
-        for w in LEAD_WORDS:
-            if p.startswith(w) and len(p) > len(w):
-                p = p[len(w):].strip()
-                changed = True
-        for w in TRAIL_WORDS:
-            if p.endswith(w) and len(p) > len(w):
-                p = p[: -len(w)].strip()
-                changed = True
-    return p
-
-
-def match_in(merged, user):
+def match_entries(models, query, exact):
     hits = []
-    tomb_hits = []
-    for mid, m in merged.items():
-        matched_via = None
-        for key in [mid] + (m.get("aliases") or []):
-            if user in norm(key):
-                matched_via = key
-                break
-        if matched_via:
-            info = {"id": mid, "matched_via": matched_via, "vendor": m.get("vendor"),
-                    "url": m.get("url"), "modelId": m.get("modelId"),
-                    "confidence": m.get("confidence"), "lastVerified": m.get("lastVerified"),
-                    "freeTier": m.get("freeTier")}
-            if m.get("tombstone"):
-                info["removedOn"] = m.get("removedOn")
-                info["removedBy"] = m.get("removedBy")
-                tomb_hits.append(info)
+    disabled = []
+    for mid, entry in models.items():
+        for name in names(mid, entry):
+            key = norm(name)
+            if not (query == key if exact else query in key):
+                continue
+            info = {k: entry.get(k) for k in ("vendor", "url", "modelId", "confidence",
+                                                "lastVerified", "freeTier", "channel", "keyIssuer")}
+            info.update(id=mid, matched_via=name)
+            if entry.get("tombstone"):
+                info.update(removedOn=entry.get("removedOn"), removedBy=entry.get("removedBy"))
+                disabled.append(info)
             else:
                 hits.append(info)
-    return hits, tomb_hits
+            break
+    return hits, disabled
+
+
+def match(public, local, phrase):
+    models = {**public["models"], **local.get("models", {})}
+    retirements = public.get("retiredModels", []) + local.get("retiredModels", [])
+    # 发行包升级后，本地覆盖表可能还保存着已退役的官方型号。
+    models = {mid: item for mid, item in models.items()
+              if retirement_for(mid, item, retirements) is None}
+    query = normalize_query(phrase)
+    if query:
+        brands = {**public.get("brandAliases", {}), **local.get("brandAliases", {})}
+        for brand, aliases in brands.items():
+            if query in {norm(name) for name in [brand, *aliases]}:
+                hits, _ = match_entries(models, norm(brand), exact=False)
+                return 2, {"status": "ambiguous", "intent": "brand", "brand": brand, "hits": hits,
+                           "detail": "用户只指定了品牌。先查厂商官方目录，列可选型号及是否退役。"}
+
+        hits, disabled = match_entries(models, query, exact=True)
+        retired = [t for t in retirements
+                   if query in {norm(name) for name in [t["id"], *t.get("aliases", [])]}]
+        if retired:
+            if hits:
+                return 2, {"status": "ambiguous", "intent": "channel", "hits": hits, "retired": retired,
+                           "detail": "公告涉及的渠道已退役。请确认是否使用仍列出的其他渠道。"}
+            return 3, {**retired[0], "status": "tombstone",
+                       "detail": "该渠道的型号已退役。展示官方替代型号及来源，等待用户选择。"}
+        if not hits and not disabled:
+            hits, disabled = match_entries(models, query, exact=False)
+        if len(hits) == 1:
+            hits[0]["entry"] = models[hits[0]["id"]]
+            return 0, {"status": "unique", "hits": hits}
+        if hits:
+            return 2, {"status": "ambiguous", "hits": hits, "tombstone_hits": disabled,
+                       "detail": "请按具体型号及凭证发放方选择渠道。"}
+        if disabled:
+            return 5, {"status": "disabled", "hits": disabled, "detail": "匹配到的本地渠道已停用。"}
+    return 1, {"status": "miss", "hits": [], "detail": "未找到型号，查厂商文档。"}
+
+
+def read_table(path):
+    with path.open(encoding="utf-8") as file:
+        table = json.load(file)
+    if not isinstance(table, dict) or not isinstance(table.get("models"), dict):
+        raise ValueError("注册表缺少 models 对象")
+    return table
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("phrase", help="用户口语模型名")
-    ap.add_argument("--dir", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("phrase")
+    ap.add_argument("--dir", type=Path, default=Path(__file__).resolve().parent.parent)
     args = ap.parse_args()
-
-    public_path = os.path.join(args.dir, "models_registry.json")
-    local_path = os.path.join(args.dir, "models_registry.local.json")
-    public = load_json(public_path)
-    if public is None or not isinstance(public.get("models"), dict):
-        print(json.dumps({"status": "registry_unavailable",
-                          "detail": "公共表缺失或解析失败，视同 0 命中，退回读文档全流程（不打断）"},
-                         ensure_ascii=False))
-        sys.exit(4)
-
-    local = load_json(local_path) if os.path.exists(local_path) else None
-    merged = dict(public["models"])
-    if local and isinstance(local.get("models"), dict):
-        for mid, m in local["models"].items():  # 条目级整体替换
-            merged[mid] = m
-
-    user = norm(args.phrase)
-    if not user:
-        print(json.dumps({"status": "miss", "user": args.phrase, "hits": []}, ensure_ascii=False))
-        sys.exit(1)
-
-    # 墓碑短路（公共表为主，local 若带 retiredModels 同样参与）
-    for t in (public.get("retiredModels") or []) + ((local.get("retiredModels") if local else None) or []):
-        keys = [t.get("id", "")] + (t.get("aliases") or [])
-        if any(user in norm(k) for k in keys if k):
-            print(json.dumps({"status": "tombstone", "user": args.phrase, "id": t.get("id"),
-                              "retiredOn": t.get("retiredOn"), "reason": t.get("reason"),
-                              "detail": "不预填不追问 key，转免费优先发现层推荐替代"},
-                             ensure_ascii=False))
-            sys.exit(3)
-
-    hits, tomb_hits = match_in(merged, user)
-    if not hits and strip_colloquial(user) != user:
-        user2 = strip_colloquial(user)
-        hits2, tomb_hits2 = match_in(merged, user2)
-        if hits2 or tomb_hits2:
-            tomb_hits = tomb_hits2 if not hits2 else tomb_hits
-            hits = hits2
-            user = user2 + "（剥离口语前后缀后）"
-
-    if not hits and tomb_hits:
-        print(json.dumps({"status": "disabled", "user": args.phrase,
-                          "hits": tomb_hits,
-                          "detail": "该厂商/渠道已停用（条目级墓碑），不预填不追问 key；可转免费发现层或读文档全流程"},
-                         ensure_ascii=False))
-        sys.exit(5)
-    if len(hits) == 1:
-        h = hits[0]
-        h["entry"] = merged[h["id"]]
-        print(json.dumps({"status": "unique", "user": args.phrase, "hits": hits}, ensure_ascii=False))
-        sys.exit(0)
-    if len(hits) > 1:
-        print(json.dumps({"status": "ambiguous", "user": args.phrase, "hits": hits,
-                          "tombstone_hits": tomb_hits,
-                          "detail": "单条提问二选一，防兄弟模型能力错配（已停用条目不参与预填）"}, ensure_ascii=False))
-        sys.exit(2)
-    print(json.dumps({"status": "miss", "user": args.phrase, "hits": [],
-                      "detail": "0 命中，退回 Step 1-3 读文档全流程"}, ensure_ascii=False))
-    sys.exit(1)
+    local_path = args.dir / "models_registry.local.json"
+    try:
+        public = read_table(args.dir / "models_registry.json")
+        local = read_table(local_path) if local_path.exists() else {}
+        code, result = match(public, local, args.phrase)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        code, result = 4, {"status": "registry_unavailable", "detail": "注册表不可读，查厂商文档。"}
+    print(json.dumps({"user": args.phrase, **result}, ensure_ascii=False))
+    sys.exit(code)
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 - **手动复制**：`git pull` 后重新复制对应 skill 目录覆盖
 - **单文件**：直接替换 `SKILL.md`
 
-每个 skill 的 `version` 字段（frontmatter）在修复/升级时递增，可据此判断本地版本是否落后于远端。
+版本号在各 Skill 的文件头，model-connector 使用 `metadata.version`。model-connector 的自动接入需要安装完整目录，单独复制说明文件只提供手动操作指引。
 
 ## Skill 清单
 
@@ -50,7 +50,7 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 | [clarify-until-clear](./skills/clarify-until-clear/SKILL.md) | 反复澄清确认模式：只在"不问就很可能做错"时提问，最小充分提问，收敛后动手 | 需求模糊、意图不明、大任务启动前 |
 | [browser-login-reuse](./skills/browser-login-reuse/SKILL.md) | 浏览器自动化登录态复用：Chrome 登录一次导出 storageState，之后跨会话注入复用，AI 替你操作需要登录的网站 | 控制台查额度、面板配置、表单提交、上传文件等事务性操作 |
 | [adversarial-review](./skills/adversarial-review/SKILL.md) | 对抗性审查（AI 审 AI）：攻击者视角验收 AI 交付的方案/设计/代码——先核验交付真实性（需求缩水/虚假声明/幻觉依赖），再做四维破坏测试，输出带攻击路径和风险定级的报告 | agent 交付后验收、跨工具方案把关、交接文档核验 |
-| [model-connector](./skills/model-connector/SKILL.md) | 自定义大模型自动接入工程师（宿主无关）：双层注册表快路径（20 条目 / 10 厂商渠道：DeepSeek、智谱 GLM、Kimi、千问AI平台、MiniMax、豆包·火山方舟、腾讯混元、小米 MiMo、OpenAI、OpenRouter）——常用模型只需说「模型名 + API Key」即可零读文档接入；全部能力/上限经实时 API 探针校验（防虚标/漂移）；免费发现层实时验价，下架/停用模型入墓碑短路 | 接入自定义模型、找免费 API、多模态能力探测、Token 上限实测、跨 Agent（Claude Code/Cursor/OpenClaw 等）接入自己的模型 |
+| [model-connector](./skills/model-connector/SKILL.md) | 按用途选模型、核对 Key 渠道，给 WorkBuddy 配置并分别验证接口回复、客户端加载和实际对话。其他客户端提供适配参数。 | 找免费 API、接入第三方模型、排查原有连接、验证识图与工具能力。覆盖范围见[公开模型表](./skills/model-connector/models_registry.json)。 |
 
 ## 设计原则
 

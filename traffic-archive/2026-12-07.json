@@ -1,0 +1,250 @@
+{
+  "snapshot_date": "2026-12-07",
+  "public": {
+    "stars": 4,
+    "forks": 1,
+    "watchers": 0,
+    "open_issues": 0
+  },
+  "clones": {
+    "count": 187,
+    "uniques": 73,
+    "clones": [
+      {
+        "timestamp": "2026-11-23T00:00:00Z",
+        "count": 27,
+        "uniques": 11
+      },
+      {
+        "timestamp": "2026-11-24T00:00:00Z",
+        "count": 6,
+        "uniques": 5
+      },
+      {
+        "timestamp": "2026-11-25T00:00:00Z",
+        "count": 4,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-11-26T00:00:00Z",
+        "count": 7,
+        "uniques": 4
+      },
+      {
+        "timestamp": "2026-11-27T00:00:00Z",
+        "count": 6,
+        "uniques": 4
+      },
+      {
+        "timestamp": "2026-11-28T00:00:00Z",
+        "count": 7,
+        "uniques": 5
+      },
+      {
+        "timestamp": "2026-11-29T00:00:00Z",
+        "count": 5,
+        "uniques": 4
+      },
+      {
+        "timestamp": "2026-11-30T00:00:00Z",
+        "count": 27,
+        "uniques": 10
+      },
+      {
+        "timestamp": "2026-12-01T00:00:00Z",
+        "count": 7,
+        "uniques": 6
+      },
+      {
+        "timestamp": "2026-12-02T00:00:00Z",
+        "count": 9,
+        "uniques": 8
+      },
+      {
+        "timestamp": "2026-12-03T00:00:00Z",
+        "count": 3,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-12-04T00:00:00Z",
+        "count": 21,
+        "uniques": 12
+      },
+      {
+        "timestamp": "2026-12-05T00:00:00Z",
+        "count": 50,
+        "uniques": 7
+      },
+      {
+        "timestamp": "2026-12-06T00:00:00Z",
+        "count": 8,
+        "uniques": 3
+      }
+    ]
+  },
+  "views": {
+    "count": 53,
+    "uniques": 23,
+    "views": [
+      {
+        "timestamp": "2026-11-23T00:00:00Z",
+        "count": 0,
+        "uniques": 0
+      },
+      {
+        "timestamp": "2026-11-24T00:00:00Z",
+        "count": 1,
+        "uniques": 1
+      },
+      {
+        "timestamp": "2026-11-25T00:00:00Z",
+        "count": 2,
+        "uniques": 2
+      },
+      {
+        "timestamp": "2026-11-26T00:00:00Z",
+        "count": 0,
+        "uniques": 0
+      },
+      {
+        "timestamp": "2026-11-27T00:00:00Z",
+        "count": 3,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-11-28T00:00:00Z",
+        "count": 4,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-11-29T00:00:00Z",
+        "count": 21,
+        "uniques": 2
+      },
+      {
+        "timestamp": "2026-11-30T00:00:00Z",
+        "count": 5,
+        "uniques": 4
+      },
+      {
+        "timestamp": "2026-12-01T00:00:00Z",
+        "count": 1,
+        "uniques": 1
+      },
+      {
+        "timestamp": "2026-12-02T00:00:00Z",
+        "count": 1,
+        "uniques": 1
+      },
+      {
+        "timestamp": "2026-12-03T00:00:00Z",
+        "count": 3,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-12-04T00:00:00Z",
+        "count": 9,
+        "uniques": 3
+      },
+      {
+        "timestamp": "2026-12-05T00:00:00Z",
+        "count": 0,
+        "uniques": 0
+      },
+      {
+        "timestamp": "2026-12-06T00:00:00Z",
+        "count": 3,
+        "uniques": 2
+      }
+    ]
+  },
+  "popular_paths": [
+    {
+      "path": "/sichenai/sichen-skills",
+      "title": "Overview",
+      "count": 18,
+      "uniques": 14
+    },
+    {
+      "path": "/sichenai/sichen-skills/blob/main/skills/model-connector/SKILL.md",
+      "title": "/blob/main/skills/model-connector/SKILL.md",
+      "count": 8,
+      "uniques": 7
+    },
+    {
+      "path": "/sichenai/sichen-skills/tree/main/skills/model-connector",
+      "title": "/tree/main/skills/model-connector",
+      "count": 6,
+      "uniques": 3
+    },
+    {
+      "path": "/sichenai/sichen-skills/tree/main/skills",
+      "title": "/tree/main/skills",
+      "count": 6,
+      "uniques": 1
+    },
+    {
+      "path": "/sichenai/sichen-skills/tree/main",
+      "title": "/tree/main",
+      "count": 5,
+      "uniques": 1
+    },
+    {
+      "path": "/sichenai/sichen-skills/blob/main/skills/browser-login-reuse/SKILL.md",
+      "title": "/blob/main/skills/browser-login-reuse/SKILL.md",
+      "count": 2,
+      "uniques": 2
+    },
+    {
+      "path": "/sichenai/sichen-skills/actions",
+      "title": "/actions",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/sichenai/sichen-skills/blob/502456a9804a02b59c90d454e780fa65d54f5370/skills/model-connector/SKILL.md",
+      "title": "/blob/502456a9804a02b59c90d454e780fa65d54f5370/skills/model-connector/SKILL.md",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/sichenai/sichen-skills/blob/59683d0162791ee945b94f5d6b3f6ad625524a06/skills/first-principles/SKILL.md",
+      "title": "/blob/59683d0162791ee945b94f5d6b3f6ad625524a06/skills/first-principles/SKILL.md",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/sichenai/sichen-skills/blob/b70191a9a19dc651b85d9447a259dce18a22e7b7/skills/model-connector/scripts/match_registry.py",
+      "title": "/blob/b70191a9a19dc651b85d9447a259dce18a22e7b7/skills/model-connector/scripts/match_registry.py",
+      "count": 1,
+      "uniques": 1
+    }
+  ],
+  "popular_referrers": [
+    {
+      "referrer": "github.com",
+      "count": 6,
+      "uniques": 5
+    },
+    {
+      "referrer": "Baidu",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "referrer": "Bing",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "referrer": "Google",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "referrer": "docs.qq.com",
+      "count": 1,
+      "uniques": 1
+    }
+  ]
+}

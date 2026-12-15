@@ -478,7 +478,8 @@ def main():
     host_path = os.path.expanduser(args.host_config)
     host, sig = read_stable(host_path)
     host_entry = find_host_entry(host, reg["modelId"])
-    report = {"step": args.cmd, "registryId": registry_id, "modelId": reg["modelId"]}
+    report = {"step": args.cmd, "registryId": registry_id, "modelId": reg["modelId"],
+              **match_registry.version_info(reg)}
     if needs_channel_confirmation:
         report.update(channel_confirmation_required=True, keyIssuer=reg["keyIssuer"], url=reg["url"])
     if preview and reg["channel"] == "private-relay" and args.confirm_relay_url != reg["url"]:
@@ -505,7 +506,8 @@ def main():
         report.update(created=created, fix_applied=changes)
         if need_key:
             fail("run", "已准备本地配置，待在宿主填入凭证", status="needs_key", need_key=True,
-                 registryId=registry_id, modelId=reg["modelId"], fix_applied=changes)
+                 registryId=registry_id, modelId=reg["modelId"], fix_applied=changes,
+                 **match_registry.version_info(reg))
     result = verify(reg, host_path, host_entry, domain, args)
     report.update(result)
     if args.cmd == "run":

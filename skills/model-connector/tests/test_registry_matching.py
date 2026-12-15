@@ -57,6 +57,88 @@ class RegistryTests(unittest.TestCase):
                 self.assertTrue(all(h["keyIssuer"] for h in result["hits"]))
         code, result = match("腾讯 token plan deepseek v4 flash")
         self.assertEqual((code, result["hits"][0]["vendor"]), (0, "tencent-cloud"))
+        self.assertEqual(result["hits"][0]["modelId"], "deepseek/deepseek-v4-flash-0731")
+        self.assertIsNone(result["hits"][0].get("currentVersion"))
+
+    def test_deepseek_flash_release_and_compatible_names(self):
+        flash = json.loads(PUBLIC_PATH.read_text(encoding="utf-8"))["models"]["deepseek-v4.1-flash"]
+        release = flash["currentVersion"]
+        self.assertRegex(release, r"^DeepSeek-V4\.1-Flash-[0-9]{4}$")
+        day = release.split("-")[-1]
+        for query in (f"DeepSeek {day}", f"接 DeepSeek V4.1 {day}", f"Deepseek v4.1 {day}版本",
+                      f"DS Flash {day} 版", release, "deepseek-flash", "deepseek-v4-flash-vision-exp"):
+            with self.subTest(query=query):
+                code, result = match(query)
+                self.assertEqual((code, result["status"]), (0, "unique"))
+                hit = result["hits"][0]
+                self.assertEqual((hit["id"], hit["modelId"]), ("deepseek-v4.1-flash", "deepseek-flash"))
+                self.assertEqual(hit["currentVersion"], release)
+                self.assertEqual(hit["versionCheckedOn"], flash["versionCheckedOn"])
+                self.assertEqual(hit["versionSource"], "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/")
+                self.assertEqual(hit["confidence"], "documented")
+
+    def test_version_names_require_a_complete_current_release(self):
+        for query in ("DeepSeek-V4.1-Flash-1017", "DeepSeek 9999", "DeepSeek 121",
+                      "DeepSeek-V4.1-Flash-12", "1214", "0731版", "0813版本",
+                      "DeepSeek V4 Flash 0731 版本"):
+            with self.subTest(query=query):
+                code, result = match(query)
+                self.assertEqual((code, result["status"], result["hits"]), (1, "miss", []))
+
+    def test_version_aliases_follow_catalog_update(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            public = json.loads(PUBLIC_PATH.read_text(encoding="utf-8"))
+            flash = public["models"]["deepseek-v4.1-flash"]
+            for day, expected in (("1214", 0), ("1224", 1)):
+                flash["currentVersion"] = f"DeepSeek-V4.1-Flash-{day}"
+                (path / "models_registry.json").write_text(json.dumps(public), encoding="utf-8")
+                for name in ("DeepSeek 1214", "DeepSeek V4.1 1214版本", "DeepSeek-V4.1-Flash-1214"):
+                    self.assertEqual(match(name, path)[0], expected)
+            code, result = match("DeepSeek 1224", path)
+            self.assertEqual((code, result["hits"][0]["modelId"]), (0, "deepseek-flash"))
+
+    def test_flash_protocols_and_version_validation(self):
+        public = json.loads(PUBLIC_PATH.read_text(encoding="utf-8"))
+        flash = public["models"]["deepseek-v4.1-flash"]
+        self.assertEqual({p["protocol"]: (p["url"], p["status"]) for p in flash["altProtocols"]}, {
+            "openai-responses": ("https://api.deepseek.com", "documented-未实测"),
+            "anthropic-compatible": ("https://api.deepseek.com/anthropic", "documented-未实测"),
+        })
+        flash["versionCheckedOn"] = "2026-02-31"
+        del flash["versionSource"]
+        flash["altProtocols"][-1]["url"] = "https://other.example/anthropic"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "models_registry.json"
+            path.write_text(json.dumps(public), encoding="utf-8")
+            checked = validate(path)
+            self.assertEqual(checked.returncode, 1)
+            for error in ("versionCheckedOn", "versionSource", "备用协议域名"):
+                self.assertIn(error, checked.stdout)
+
+    def test_version_alias_collision_is_detected(self):
+        public = json.loads(PUBLIC_PATH.read_text(encoding="utf-8"))
+        flash = public["models"]["deepseek-v4.1-flash"]
+        day = flash["currentVersion"].split("-")[-1]
+        public["models"]["deepseek-v4-pro"]["aliases"].append(f"DeepSeek-{day}版")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "models_registry.json"
+            path.write_text(json.dumps(public), encoding="utf-8")
+            checked = validate(path)
+            self.assertEqual(checked.returncode, 1)
+            self.assertIn("alias 碰撞", checked.stdout)
+
+    def test_local_override_does_not_inherit_official_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "models_registry.json").write_bytes(PUBLIC_PATH.read_bytes())
+            private = {"modelId": "my-flash", "channel": "private-relay", "url": "https://relay.example/v1"}
+            local = {"models": {"deepseek-v4.1-flash": private}}
+            (path / "models_registry.local.json").write_text(json.dumps(local), encoding="utf-8")
+            code, result = match("my-flash", path)
+            self.assertEqual(code, 0)
+            self.assertNotIn("currentVersion", result["hits"][0])
+            self.assertEqual(match("DeepSeek 1214", path)[0], 1)
 
     def test_self_hosted_retired_official_model(self):
         with tempfile.TemporaryDirectory() as folder:

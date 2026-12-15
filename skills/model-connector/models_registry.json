@@ -1,8 +1,8 @@
 {
-  "version": "2026-12-04.1",
+  "version": "2026-12-15.1",
   "scope": "public",
   "note": "随 skill 分发的公共模型注册表：收录公开可申请的厂商直连和云托管渠道，各条目注明对应的凭证发放方与套餐。本表是消除「读文档+追问参数」摩擦的【起点假设】，非最终权威——写入宿主配置前，skill 必须按 SKILL.md 的验证说明 按探针分级校验（捕获虚标与漂移）。个人中转和私有配置放 models_registry.local.json（分发打包时必须排除该文件）。字段说明：`confidence`（tested=实测 / documented=文档确认 / estimate=估值）；`lastVerified`（YYYY-MM-DD 或 YYYY-MM，最近一次实证/核验日期，粗粒度月份按从严判级处理）；`probe`（结构化探针记录：outputTested/outputRejected=输出上限二分实测值/被拒值，imageInput=ok-200 或 rejected-<HTTP码>，toolCall=ok-200 / no-tool-call / rejected-<HTTP码>，contextTotal/contextPolicy=合计口径上下文及其政策）；`quirks`（请求/响应方言例外，如 reasoning 参数方言、强制思考模式）；`altProtocol`（厂商双协议端点：{protocol,url,status}，status=documented-未实测 的必须先探针）；`freeTier` + `freeTierCheckedOn`（免费状态及核验日期，成对出现）；`tombstone`+`removedOn`+`removedBy`（local 表内已停支持条目：不再维护、不做时效核验，命中即告知已移除并转免费发现层，历史探针数据仅供复活复核）。顶层 `trustedDomains` 为各厂商已知官方域名白名单（仅收录本表/私表内出现且经实证的域名，新厂商按 Step 1 文档补录并注明来源；随条目停支持同步移除）——带 key 的请求发往白名单外域名 = 升级为用户显式确认。顶层 `retiredModels` 数组为已下架/停止免费的模型墓碑：命中精确退役型号后说明退役渠道，优先展示官方 successor 与 source，用户有免费需求时再发现免费模型；`recheckAfter` 之前免复核，之后可应用户质疑实时复核一次。渠道三元结构字段：`channel`（direct=厂商直连，key=模型原厂发放 / cloud-hosted=云厂商托管渠道，key=云厂商发放，模型是别家的 / private-relay=私有中转，仅 local 表）；`keyIssuer`（该条目要求谁发的 key，字符串）；`channelNote`（渠道差异备注，key 错配症状）。【渠道铁律】快路径命中后必须向用户核对 key 发卡方与 keyIssuer 一致——云厂商 key 发往厂商直连端点（或反向）必 401，这不是 key 本身的问题。",
-  "matchRule": "先按条目 id 合并公共表与本地覆盖表，用户用词去口语前后缀、忽略大小写，并统一空格和连字符。品牌词先查官方目录。精确匹配条目 id、API 型号、aliases 和明确列出的跨渠道名称 channelAliases；同名多渠道由用户按发卡方选。退役仅按确切 id 或别名认定，限公告涉及的渠道。有精确候选时不混入兄弟型号；只有完全未命中精确名称时才查在用条目子串。公共表不可读时返回 registry_unavailable，缺可选本地表时使用公共表。",
+  "matchRule": "按条目 id 合并公共表与本地覆盖表，去口语前后缀、忽略大小写、统一空格和连字符。品牌词先查官方目录。精确匹配条目 id、modelId、aliases 和跨渠道名称 channelAliases。同名多渠道按发卡方选。退役仅按确切 id 或别名认定，限公告涉及的渠道。精确名称未命中时才查在用条目子串。currentVersion 完整发布名及 versionPrefixes 拼上该版本末尾的四位日期只参与精确匹配。请求只传该渠道的 modelId。版本以 versionCheckedOn 当天的 versionSource 为准。公共表不可读时返回 registry_unavailable，缺可选本地表时使用公共表。",
   "brandAliases": {
     "gpt": [
       "openai",
@@ -523,14 +523,42 @@
       "protocol": "openai-compatible",
       "auth": "Bearer",
       "modelId": "deepseek-flash",
+      "currentVersion": "DeepSeek-V4.1-Flash-1214",
+      "versionCheckedOn": "2026-12-15",
+      "versionSource": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+      "versionPrefixes": [
+        "deepseek",
+        "deepseek flash",
+        "deepseek v4.1",
+        "ds",
+        "ds flash",
+        "ds v4.1",
+        "ds v4.1 flash",
+        "v4.1",
+        "v4.1 flash"
+      ],
+      "altProtocols": [
+        {
+          "protocol": "openai-responses",
+          "url": "https://api.deepseek.com",
+          "auth": "Bearer",
+          "status": "documented-未实测"
+        },
+        {
+          "protocol": "anthropic-compatible",
+          "url": "https://api.deepseek.com/anthropic",
+          "auth": "x-api-key 或 Bearer",
+          "status": "documented-未实测"
+        }
+      ],
       "supportsToolCall": true,
       "supportsImages": true,
       "supportsReasoning": true,
       "maxInputTokens": 1000000,
       "maxOutputTokens": 384000,
       "confidence": "documented",
-      "verifiedBy": "2026-09-18 官方 pricing 页核验（api-docs.deepseek.com/quick_start/pricing 一手 fetch）：Model Version=DeepSeek-V4.1-Flash，model=deepseek-flash；原生 vision（features 表 Vision ✓，旧 vision-exp 的存在意义已被官方收编）；1M 上下文 / 最大输出 384K 为官方口径，未实测，接入时全量探针（documented 判级）。⚠️ 官方明确旧名 deepseek-v4-flash / deepseek-v4-flash-vision-exp 仍被接受但模型已退役——请求由 V4.1-Flash 服务并按 Flash 价计费（官方口径=半退役 alias，故不作墓碑、收编为本条 alias，非独立服务）",
-      "familyNote": "2026-09-10 发布（API 与权重同日开放），Causal Encoder-Decoder 新架构（骨干 552B MoE，输入激活 8B / 输出激活 16B 非对称）；说「接 deepseek flash」「接 ds 看图」命中文本+看图合一的本条目；同一端点另有 v4-pro 条目在册（官方撤回下线、继续服务）；anthropic 双协议门见 v4-pro 条目 altProtocol（本条目双门可用性未独立实测）",
+      "verifiedBy": "官方模型表列出图像理解、工具调用、思考模式、1M 上下文和最大 384K 输出。上下文由输入和输出共用。仅核对文档，未实测。官方仍接受 deepseek-v4-flash 和 deepseek-v4-flash-vision-exp，按当前 Flash 提供服务和计费。",
+      "familyNote": "官方直连随 deepseek-flash 更新，无法用发布日期锁定旧版。并行工具调用需客户端逐项处理结果。自动电脑操作还需客户端提供工具并由用户授权。第三方渠道单独核对。见 https://api-docs.deepseek.com/zh-cn/news/news261214/",
       "channel": "direct",
       "keyIssuer": "deepseek 官方平台（platform.deepseek.com）"
     },

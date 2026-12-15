@@ -6,6 +6,20 @@
 
 遇到协议不匹配时，先查厂商是否提供目标客户端所用协议及对应的型号。Claude Code 需要核对 Anthropic Messages；Codex 配置第三方模型时核对 Responses 支持及官方接入办法。环境变量可指向已有兼容端点；需要协议转换时给出参数卡，说明仍需兼容服务。不同协议的验收须由相应客户端或协议请求完成。
 
+## DeepSeek 官方 Flash 接入示例
+
+2026-12-15 核对[官方模型表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，以下三种方式的 API 模型名均为 `deepseek-flash`。所列地址只适用于 DeepSeek 官方 Key。使用前按目标客户端区分基址和完整请求地址。
+
+| 客户端 | 配置 | 验证要点 |
+| --- | --- | --- |
+| [WorkBuddy / CodeBuddy](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/workbuddy/) | Chat Completions 完整地址 `https://api.deepseek.com/v1/chat/completions`，Bearer 鉴权 | 先确认配置结构。自动脚本只接受顶层为数组的模型列表。遇到含 `models` 的对象，保留原文件并按该客户端文档给参数。 |
+| [Codex](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/) | `base_url` 填 `https://api.deepseek.com`，`wire_api` 填 `responses`，Bearer 鉴权 | [Responses](https://api-docs.deepseek.com/zh-cn/guides/responses_api/) 请求发往 `/responses`。多轮对话由客户端带上历史，不能依赖 `previous_response_id`。 |
+| [Claude Code](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/claude_code/) | `ANTHROPIC_BASE_URL` 填 `https://api.deepseek.com/anthropic`，在本地设置 `ANTHROPIC_AUTH_TOKEN` | [Messages](https://api-docs.deepseek.com/zh-cn/api/create-message/) 客户端会追加 `/v1/messages`，HTTP 支持 `x-api-key` 或 Bearer。官方示例里的 `[1m]` 只用于客户端配置。 |
+
+本包的 `probe.py` 只测 Chat Completions。另两种协议按文档提供参数，须在相应协议和目标客户端分别验证。
+
+[1214 公告](https://api-docs.deepseek.com/zh-cn/news/news261214/)提到并行工具调用和自动电脑操作。核验前者时，检查客户端能否处理同一轮的多次调用。Chat Completions 的每个调用都要按 [tool_call_id](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/) 分别回传结果。一次工具探测无法确认并行执行。[自动电脑操作](https://api-docs.deepseek.com/zh-cn/guides/computer_use/)还需要客户端工具和用户授权。DeepSeek 的 Responses API 会忽略内置的 `computer_use` 工具。单凭模型接通或识图成功，不能报告已能操作电脑。
+
 ## 探测范围和成本
 
 - 已实测且没有近期异常的型号做一次最简文本请求。用户明说跳过时，标明已验证日期和本次空缺。用户选择了识图时另外测图片。参考当前项的验证日期，不能用一次文本复验刷新全能力保证。
@@ -27,5 +41,9 @@
 | 接口可通，客户端不能用 | 客户端能否看到条目、加载的是哪份配置、发出的型号以及客户端协议。UI 保存或重启后条目消失时，可改用其设置表单。 |
 
 ## 登记实测
+
+厂商用同一调用名持续发布新版本时，保留 `modelId`，把完整发布名记在 `currentVersion`，同时填写文档地址 `versionSource` 和查阅日期 `versionCheckedOn`。如发布名以连字符加四位日期结尾，可在 `versionPrefixes` 填允许的简称前缀。匹配器只用当期日期生成精确别名。换版时更新版本和依据，旧日期不要留在通用别名里。文档核对日期与 `lastVerified`、`probeVerifiedOn` 分开，模型列表的展示名也可能省略日期。
+
+多个备用协议分别记录在 `altProtocols` 数组中，每项写明协议、基址、鉴权方式和验证状态。旧表的单项 `altProtocol` 仍可使用。核对文档只记为 `documented-未实测`。
 
 公开注册表收录有公开注册渠道的端点。自配中转和账户专属信息仅保存在私有配置中；私有覆盖表不进入分发包。记录可复核的型号、证据来源、实测项目和日期，区分 API 名与本地登记名。写前重新读取目标，冲突则保留外部修改。探测失败和仅咨询均不刷新“已验证”日期。免费性质标明核验日期，历史价格与套餐额度须重新查询。

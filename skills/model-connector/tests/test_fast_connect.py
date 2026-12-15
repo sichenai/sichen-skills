@@ -41,9 +41,9 @@ class FastConnectTest(unittest.TestCase):
     def save(path, data):
         path.write_text(json.dumps(data), encoding="utf-8")
 
-    def invoke(self, cmd, *options):
-        args = ["fast_connect", "--host-config", str(self.host), cmd, "example", "--id",
-                "example-official", *options]
+    def invoke(self, cmd, *options, phrase=None):
+        target = [phrase] if phrase else ["example", "--id", "example-official"]
+        args = ["fast_connect", "--host-config", str(self.host), cmd, *target, *options]
         captured = io.StringIO()
         code = 0
         with mock.patch.object(sys, "argv", args), contextlib.redirect_stdout(captured):
@@ -65,6 +65,33 @@ class FastConnectTest(unittest.TestCase):
         existing, new = json.loads(self.host.read_text())
         self.assertEqual(existing, self.untouched)
         self.assertEqual((new["id"], new["apiKey"]), ("Example-M", ""))
+
+    def test_version_is_reported_but_only_api_name_is_configured_and_probed(self):
+        catalog = Path(__file__).resolve().parents[1] / "models_registry.json"
+        self.public.write_bytes(catalog.read_bytes())
+        flash = json.loads(self.public.read_text())["models"]["deepseek-v4.1-flash"]
+        fields = ("currentVersion", "versionCheckedOn", "versionSource")
+
+        def check_report(cmd, *flags):
+            code, report = self.invoke(cmd, *flags, phrase=flash["currentVersion"])
+            self.assertEqual(code, 2 if cmd == "verify" else 0, report)
+            self.assertEqual(report["modelId"], "deepseek-flash")
+            for field in fields:
+                self.assertEqual(report[field], flash[field])
+
+        before = self.host.read_bytes()
+        check_report("inspect")
+        check_report("run", "--dry-run")
+        self.assertEqual(self.host.read_bytes(), before)
+        check_report("fix")
+        entry = json.loads(self.host.read_text())[-1]
+        self.assertEqual((entry["id"], entry["name"]), ("deepseek-flash", "deepseek-flash"))
+        self.assertTrue(set(entry).isdisjoint(fields))
+        self.reg = flash
+        self.configured()
+        check_report("verify", "--image")
+        self.assertEqual([call.args[:3] for call in self.run_probe.call_args_list],
+                         [(kind, flash["url"], "deepseek-flash") for kind in ("smoke", "image")])
 
     def test_unknown_format_is_preserved(self):
         self.save(self.host, {"models": [self.untouched]})

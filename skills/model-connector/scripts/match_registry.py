@@ -31,8 +31,23 @@ def normalize_query(phrase):
     return norm(query)
 
 
-def names(mid, entry):
-    return [mid, entry.get("modelId", ""), *entry.get("aliases", []), *entry.get("channelAliases", [])]
+def version_info(entry):
+    """厂商公布的当前版本，仅用于展示。实测日期另记。"""
+    return {key: entry[key] for key in ("currentVersion", "versionCheckedOn", "versionSource")
+            if key in entry}
+
+
+def version_names(entry):
+    """只对明确登记的前缀生成当期简称，换版后旧日期自动失效。"""
+    version = entry.get("currentVersion")
+    if not version:
+        return []
+    names = [version]
+    suffix = re.search(r"-([0-9]{4})$", version)
+    if suffix:
+        names.extend(f"{prefix} {suffix.group(1)}" for prefix in entry.get("versionPrefixes", []))
+    # “版”只修饰明确登记的版本。全局剥掉它会让“0731版”模糊命中腾讯渠道。
+    return [name + ending for name in names for ending in ("", "版", "版本", " 版", " 版本")]
 
 
 def retirement_for(mid, entry, retirements):
@@ -51,13 +66,16 @@ def match_entries(models, query, exact):
     hits = []
     disabled = []
     for mid, entry in models.items():
-        for name in names(mid, entry):
+        names = [mid, entry.get("modelId", ""), *entry.get("aliases", []), *entry.get("channelAliases", [])]
+        if exact:  # 避免单独的日期、半截版本号或相近版本误命中。
+            names.extend(version_names(entry))
+        for name in names:
             key = norm(name)
             if not (query == key if exact else query in key):
                 continue
             info = {k: entry.get(k) for k in ("vendor", "url", "modelId", "confidence",
                                                 "lastVerified", "freeTier", "channel", "keyIssuer")}
-            info.update(id=mid, matched_via=name)
+            info.update(id=mid, matched_via=name, **version_info(entry))
             if entry.get("tombstone"):
                 info.update(removedOn=entry.get("removedOn"), removedBy=entry.get("removedBy"))
                 disabled.append(info)

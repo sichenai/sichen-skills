@@ -9,7 +9,7 @@
 - 公共表（文件名不含 .local）：url 域名必须 ∈ trustedDomains[vendor]，缺厂商或缺域名 = ERROR
 - 私有表（.local）：域名不在白名单 = WARN（中转端点合法，但发 key 前须声明）
 - 字段类型/取值域、lastVerified 日期格式、probe 结构、freeTier 与 freeTierCheckedOn 成对、
-  altProtocol 结构、墓碑必填字段、alias 规范化跨条目碰撞（同 alias 或 alias=他条目 id）
+  发布版本和依据、备用协议端点、墓碑必填字段、规范化别名跨条目碰撞
 退出码：0=通过（可有 WARN） 1=存在 ERROR
 """
 
@@ -20,7 +20,7 @@ import sys
 from datetime import date
 from urllib.parse import urlsplit
 
-from match_registry import norm, retirement_for
+from match_registry import norm, retirement_for, version_names
 
 CONFIDENCES = {"tested", "documented", "estimate"}
 DATE_RE = re.compile(r"^20\d{2}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[0-1]))?$")
@@ -43,11 +43,34 @@ def host_of(url):
         return None
 
 
-def check_entry(mid, m, errors, warns, where):
-    tag = "[%s:%s]" % (where, mid)
-    if not isinstance(m, dict):
-        errors.append(tag + " 条目必须是对象")
+def valid_day(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except (ValueError, TypeError):
+        return False
+
+
+def check_version(m, errors, tag):
+    if not any(k in m for k in ("currentVersion", "versionCheckedOn", "versionSource", "versionPrefixes")):
         return
+    version = m.get("currentVersion")
+    if not isinstance(version, str) or not version.strip():
+        errors.append(tag + " currentVersion 须为完整的发布版本名")
+    if not valid_day(m.get("versionCheckedOn")):
+        errors.append(tag + " versionCheckedOn 须为有效 YYYY-MM-DD 日期")
+    if not host_of(m.get("versionSource")):
+        errors.append(tag + " versionSource 须为 HTTPS 文档地址")
+    if "versionPrefixes" in m:
+        prefixes = m["versionPrefixes"]
+        if not isinstance(version, str) or not re.search(r"-[0-9]{4}$", version):
+            errors.append(tag + " 使用 versionPrefixes 时 currentVersion 须以连字符和四位日期结尾")
+        if not isinstance(prefixes, list) or not all(isinstance(p, str) and p.strip() for p in prefixes):
+            errors.append(tag + " versionPrefixes 须为非空名称组成的数组")
+
+
+def check_entry(mid, m, errors, warns, where, allowed):
+    tag = "[%s:%s]" % (where, mid)
+    check_version(m, errors, tag)
     for k in ("aliases", "vendor", "url", "protocol", "auth", "modelId",
               "maxInputTokens", "maxOutputTokens", "confidence", "verifiedBy"):
         if k not in m:
@@ -95,22 +118,27 @@ def check_entry(mid, m, errors, warns, where):
         for name, checked_on in checked.items():
             if not isinstance(probe, dict) or name not in probe:
                 errors.append(tag + " probeVerifiedOn.%s 缺对应探针结果" % name)
-            try:
-                if date.fromisoformat(checked_on).isoformat() != checked_on:
-                    raise ValueError
-            except (ValueError, TypeError):
+            if not valid_day(checked_on):
                 errors.append(tag + " probeVerifiedOn.%s 须为有效 YYYY-MM-DD 日期" % name)
     quirks = m.get("quirks")
     if quirks is not None and (not isinstance(quirks, list) or not all(isinstance(q, str) for q in quirks)):
         errors.append(tag + " quirks 必须为字符串数组")
-    alt = m.get("altProtocol")
-    if alt is not None:
+    alternatives = m.get("altProtocols", [])
+    if not isinstance(alternatives, list):
+        errors.append(tag + " altProtocols 必须是数组")
+        alternatives = []
+    if m.get("altProtocol") is not None:  # 保留旧表的单个备用端点。
+        alternatives = [m["altProtocol"], *alternatives]
+    for alt in alternatives:
         if not isinstance(alt, dict) or not alt.get("protocol") or not host_of(alt.get("url")):
-            errors.append(tag + " altProtocol 须含 protocol 与 https url")
-        elif (where == "public" or m.get("channel") != "private-relay") and urlsplit(alt["url"]).port not in (None, 443):
+            errors.append(tag + " 备用端点须含 protocol 与 https url")
+            continue
+        if host_of(alt["url"]) not in (allowed or []):
+            (errors if where == "public" else warns).append(tag + " 备用协议域名未列入该厂商公共信任表")
+        if (where == "public" or m.get("channel") != "private-relay") and urlsplit(alt["url"]).port not in (None, 443):
             errors.append(tag + " 官方备用端点须使用 HTTPS 默认端口")
-        elif not alt.get("status"):
-            warns.append(tag + " altProtocol 建议带 status（documented-未实测 / tested）")
+        if not alt.get("status"):
+            warns.append(tag + " 备用端点建议带 status（documented-未实测 / tested）")
     ft, fc = m.get("freeTier"), m.get("freeTierCheckedOn")
     if ft is not None:
         if ft not in ("free", "trial", "paid"):
@@ -125,7 +153,10 @@ def check_collisions(models, errors):
         if not isinstance(m, dict):
             continue
         aliases = m.get("aliases", [])
-        for a in [mid, *(aliases if isinstance(aliases, list) else [])]:
+        names = [mid, *(aliases if isinstance(aliases, list) else [])]
+        if isinstance(m.get("currentVersion"), str) and isinstance(m.get("versionPrefixes", []), list):
+            names.extend(version_names(m))
+        for a in names:
             if isinstance(a, str):
                 key = norm(a)
                 if key in alias_owner and alias_owner[key] != mid:
@@ -178,16 +209,13 @@ def main():
         if where == "local":
             td_public = (tables.get("public") or {}).get("trustedDomains") or {}
         for mid, m in models.items():
-            check_entry(mid, m, errors, warns, where)
             if not isinstance(m, dict):
+                errors.append("[%s:%s] 条目必须是对象" % (where, mid))
                 continue
             host = host_of(m.get("url"))
             vendor = m.get("vendor")
             allowed = td.get(vendor) if where == "public" else td_public.get(vendor)
-            alt = m.get("altProtocol")
-            if isinstance(alt, dict) and host_of(alt.get("url")) not in (allowed or []):
-                (errors if where == "public" else warns).append(
-                    "[%s:%s] 备用协议域名未列入该厂商公共信任表" % (where, mid))
+            check_entry(mid, m, errors, warns, where, allowed)
             if host and allowed and host not in allowed:
                 msg = "url 域名 %s 不在 trustedDomains[%s] 内" % (host, vendor)
                 (errors if where == "public" else warns).append(

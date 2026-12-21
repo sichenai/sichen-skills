@@ -72,11 +72,11 @@ MIT License。详见 [LICENSE](./LICENSE)。
 
 ## 💬 交流与反馈
 
-**微信**：有跑不通的问题、或想交流实测心得，微信扫码加我直接说。
+有哪一步没跑通，或想交流实测经验，可以用 QQ 扫码加我。
 
 <div align="center">
-  <img src="assets/wechat-group-qr.jpg?v=20261009" width="220" alt="斯晨的微信二维码" />
-  <p><sub>找我聊聊 · 微信</sub></p>
+  <img src="assets/qq-contact.png" width="220" alt="斯晨的 QQ 二维码" />
+  <p><sub>手机上可保存二维码，再用 QQ「扫一扫」从相册识别。</sub></p>
 </div>
 
 - **GitHub Issues**：skill 报错、兼容性这类具体技术问题，最适合在这里提；附上 Agent 类型、报错原文和复现步骤，定位最快。

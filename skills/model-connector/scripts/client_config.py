@@ -6,6 +6,7 @@ import stat
 import tempfile
 
 import open_clients
+from routes import ADAPTERS
 
 
 def read(path):
@@ -85,6 +86,11 @@ def prepare(p, entry):
     path = Path(p["path"])
     client = p["client"]
     before = read(path)
+    if client in ADAPTERS:
+        content = ADAPTERS[client].prepare(p, entry, before)
+        if not isinstance(content, bytes) or not content:
+            raise ValueError("未能生成完整配置。")
+        return {path: before}, {path: content}
     if client == "codex":
         files = _codex(path, p, entry)
     elif client == "claude-code":

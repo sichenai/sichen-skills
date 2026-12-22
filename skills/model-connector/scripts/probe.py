@@ -35,7 +35,7 @@ import urllib.request
 import zlib
 
 BACKOFFS = [2, 8, 30]
-UA = "model-connector-probe/1.23"
+UA = "model-connector-probe/1.24"
 # Leave room for providers that count reasoning and the visible answer together.
 SHORT_REPLY_TOKENS = 256
 
@@ -60,7 +60,9 @@ def emit(obj):
 def _request(url, key, payload, method, timeout, protocol, auth, stream):
     headers = {"Content-Type": "application/json", "User-Agent": UA}
     if key:
-        if auth == "x-api-key":
+        if auth == "x-goog-api-key":
+            headers["x-goog-api-key"] = key
+        elif auth == "x-api-key":
             headers["x-api-key"] = key
         else:
             headers["Authorization"] = "Bearer " + key

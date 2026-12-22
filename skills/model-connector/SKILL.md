@@ -1,8 +1,8 @@
 ---
 name: model-connector
-description: 用户要把第三方或自建模型接进 AI 客户端、修复接入故障、核实特定模型能力，或寻找符合预算的模型 API 时使用。支持 WorkBuddy、Codex CLI、Claude Code、OpenCode、OpenClaw 的本地配置与接口验证。Cursor 等提供填写指引。
+description: 用户要把第三方或自建模型接进 AI 客户端、修复接入故障、核实特定模型能力，或寻找符合预算的模型 API 时使用。支持 ZCode、MiMo Code、Hermes、Codex CLI、Claude Code、WorkBuddy、OpenCode、OpenClaw 和有条件的 Antigravity CLI 配置。小米桌面版和 Cursor 给操作指引，Gemini 应用有独立轻量包。
 metadata:
-  version: "1.23.0"
+  version: "1.24.0"
 ---
 
 # 自定义大模型接入工程师
@@ -31,12 +31,16 @@ python3 scripts/match_registry.py "用户说的型号"
 
 先区分运行 Skill 的助手与要接模型的客户端。例如用户在 Codex 里说“给 Claude Code 加一个 DeepSeek”，目标就是 Claude Code。说“接到这里”时可用 `--detect` 看会话线索。PATH 中有命令只说明能找到它。当前环境可能是云端或容器。不能据此改另一台机器的设置。
 
-在完整目录里用以下命令预览。脚本默认不写配置，不读取密钥环境变量的值，不发模型请求。WorkBuddy 会在本机解析已有模型表，不要把原文件贴到对话中。
+说“小米”时，先区分模型、Xiaomi MiMo 桌面应用和 MiMo Code 命令行。说“Gemini”时，先区分 Gemini 应用、Google 的命令行助手和要接入别处的模型。助手能读到 Skill，不代表能改自身模型。已有足够信息时直接预览。
+
+在完整目录里用以下命令预览。脚本默认不写配置，不读取密钥环境变量的值，不发模型请求。预览可能在本机解析包含既有凭证的配置文件，不要把原文件贴到对话中。
 
 ```sh
+python3 -B scripts/connect.py --clients
 python3 -B scripts/connect.py --detect
 python3 -B scripts/connect.py "deepseek flash" --client codex
-python3 -B scripts/connect.py "mimo pro" --client claude-code --mimo-plan cn
+python3 -B scripts/connect.py "deepseek flash" --client zcode
+python3 -B scripts/connect.py "gemini-3.8-flash" --client antigravity
 ```
 
 | 目标 | 预览和写入范围 | 如何确认能用 |
@@ -45,6 +49,12 @@ python3 -B scripts/connect.py "mimo pro" --client claude-code --mimo-plan cn
 | `claude-code` | 独立设置文件，地址和凭证只传给新进程 | 用本入口的 `--launch` 启动，可做隔离对话验证 |
 | `workbuddy` | 现有模型列表，支持数组和含 `models`、`availableModels` 的对象 | 默认路径可用 CodeBuddy CLI 核对，其他路径到目标客户端确认 |
 | `opencode`、`openclaw` | 合并到已识别的 JSON，保留默认模型和允许名单 | 验证接口后按[两端操作说明](references/open-clients.md)在目标客户端选模型、发消息 |
+| [ZCode](references/zcode.md) `zcode` | 向可识别的个人配置添加供应商和型号，保留默认项 | 用户在 ZCode 填密钥、测试模型并选定通道聊天 |
+| [MiMo Code](references/mimo-clients.md) `mimocode` | 给 JSON 或带注释的 JSONC 加提供方，使用密钥变量 | 用 `mimo models` 核对列表，另开会话选用 |
+| [Hermes](references/hermes.md) `hermes` | 向已识别的 YAML 添加提供方，需要 PyYAML。缺依赖时提供手动片段 | 按返回命令带 `--session` 试用，保留原默认模型 |
+| [Antigravity CLI](references/google.md) `antigravity` | Gemini 原生接口的独立会话设置，需支持 `--settings` | 运行返回的启动命令，核对所选型号。只自动测试文本接口 |
+| [小米桌面版](references/mimo-clients.md) `mimo-desktop` | 按渠道给界面字段或原生关联入口，不代授权 | 在新对话里手选提供方与型号验证 |
+| [Gemini 应用](references/google.md) `gemini` | 上传[无脚本轻量包](https://github.com/sichenai/sichen-skills/raw/main/downloads/model-connector-gemini.zip)，只做咨询与排错 | 不调用模型，不写本机设置 |
 | `cursor`、`params` | 只给参数。表单要查当前支持范围，固定模型平台不承诺切换 | Cursor 到设置中验证。仅需独立接口测试可用 `params --protocol chat` 等 |
 
 按客户端阅读[配置与启动说明](references/clients.md)。同一模型在不同客户端可能需要不同地址和请求格式。目标渠道缺少协议登记时先查原厂资料，不拼凑兼容地址。私有中转必须让用户确认完整 HTTPS 请求地址。套餐与按量分别核对，不能只看模型名。小米公共模型表展示按量地址，订阅以选定地区后的预览为准。
@@ -69,4 +79,4 @@ python3 -B scripts/connect.py "mimo pro" --client claude-code --mimo-plan cn
 | `connected` | 所选客户端、型号与测试回复都已核对。可说明通过的具体使用方式 |
 | `api_inconclusive` / `capability_unverified` | 文本尚无结论，或文本已通但附加能力待验 |
 
-命令退出码 2 常表示部分完成。先看 JSON 中的状态和各项证据，不自动重试。接口接收图片和答对内容分别记录。流式、工具、上限、错误码和证据日期见[协议与验证参考](references/verification.md)。一次文本通过不能证明工具、识图或电脑操作可用。
+`manual_required` 表示原配置未改，先检查权限、文件结构或冲突。片段只供核对，不覆盖整个文件，不绕过限制。命令退出码 2 常表示部分完成。先看 JSON 中的状态和各项证据，不自动重试。接口接收图片和答对内容分别记录。流式、工具、上限、错误码和证据日期见[协议与验证参考](references/verification.md)。一次文本通过不能证明工具、识图或电脑操作可用。

@@ -6,11 +6,18 @@ import shutil
 
 import fast_connect as wb
 import match_registry
+import google_client
+import hermes_client
+import mimo_clients
+import zcode
 
 CLIENTS = {
     "codex": ("codex", "responses"), "claude-code": ("claude", "messages"),
     "workbuddy": ("codebuddy", "chat"), "opencode": ("opencode", "chat"),
     "openclaw": ("openclaw", "chat"), "cursor": ("cursor", "chat"),
+    "zcode": ("zcode", "chat"), "mimocode": ("mimo", "chat"),
+    "hermes": ("hermes", "chat"), "mimo-desktop": (None, "chat"),
+    "gemini": (None, None), "antigravity": ("agy", "gemini"),
     "params": (None, "chat"),
 }
 PROTOCOLS = {
@@ -18,7 +25,33 @@ PROTOCOLS = {
     "responses": ("openai-responses", "/responses"),
     "messages": ("anthropic-compatible", "/v1/messages"),
 }
+# 客户端能力按已实现的协议处理。Google 原生接口单独处理。
+ADAPTERS = {"zcode": zcode, "antigravity": google_client, "mimocode": mimo_clients, "hermes": hermes_client}
+FORM_CLIENTS = {"mimo-desktop", "cursor", "gemini"}
+CHAT_CLIENTS = {"codex", "claude-code", "workbuddy"}
+ALIASES = {"mimo-code": "mimocode", "xiaomi-mimo": "mimo-desktop",
+           "gemini-app": "gemini", "antigravity-cli": "antigravity", "agy": "antigravity"}
 MIMO_PLANS = ("payg", "cn", "sgp", "ams")
+
+
+def protocols(client):
+    if client in ("params", "gemini"):
+        return (*PROTOCOLS, "gemini")
+    if client in ("zcode", "hermes"):
+        return tuple(PROTOCOLS)
+    if client in ("openclaw", "opencode"):
+        return ("chat", "responses")
+    return (CLIENTS[client][1],)
+
+
+def capabilities():
+    """不查用户文件即可回答‘能给哪个客户端配置到哪一步’。"""
+    return {c: {("reference_protocols" if c in FORM_CLIENTS else "protocols"): list(protocols(c)),
+                "mode": ("consult" if c == "gemini" else "parameters" if c in FORM_CLIENTS or c == "params"
+                         else "session" if c == "antigravity" else "configuration"),
+                "host_chat": c in CHAT_CLIENTS,
+                "api_probe": c not in FORM_CLIENTS}
+            for c in CLIENTS}
 
 
 def detect():
@@ -30,6 +63,9 @@ def detect():
         "workbuddy": ("WORKBUDDY_SESSION_ID",),
         "opencode": ("OPENCODE", "OPENCODE_SESSION_ID"),
         "openclaw": ("OPENCLAW_SESSION_ID",),
+        "zcode": ("ZCODE_SESSION_ID",),
+        "mimocode": ("MIMOCODE_TERMINAL",),
+        "hermes": ("HERMES_SESSION_ID",),
     }
     active = [c for c, names in signals.items() if any(os.environ.get(n) for n in names)]
     return dict(runtime=active[0] if len(active) == 1 else None, hints=active,
@@ -41,6 +77,10 @@ def config_path(client, name, override=None):
         if client != "workbuddy":
             raise ValueError("--host-config 仅用于指定 WorkBuddy 配置。")
         return Path(override).expanduser().absolute()
+    if client == "antigravity":
+        return google_client.config_path(name)
+    if client in ADAPTERS:
+        return ADAPTERS[client].config_path()
     home = Path.home()
     if client == "codex":
         return Path(os.getenv("CODEX_HOME") or home / ".codex") / (name + ".config.toml")
@@ -88,7 +128,7 @@ def select_channel(registry_id, entry, local, plan):
                 confidence="documented")
 
 
-def endpoint_for(entry, protocol):
+def endpoint_for(entry, protocol, *, prefer_api_key=False):
     kind, suffix = PROTOCOLS[protocol]
     routes = [entry, *entry.get("altProtocols", [])]
     if entry.get("altProtocol"):
@@ -102,6 +142,8 @@ def endpoint_for(entry, protocol):
         raise ValueError("端点不能包含凭证、参数、变量或路径跳转。")
     auth = {"bearer": "bearer", "x-api-key": "x-api-key", "x-api-key 或 bearer": "bearer"}.get(
         str(route.get("auth")).lower())
+    if prefer_api_key and str(route.get("auth", "")).lower() == "x-api-key 或 bearer":
+        auth = "x-api-key"
     if not auth or (protocol != "messages" and auth != "bearer"):
         raise ValueError("此接口的鉴权方式尚未核实，请先查对应渠道的接入文档。")
     if url.endswith(suffix):
@@ -121,12 +163,15 @@ def build(args):
         raise ValueError("执行前请按用户选择显式传 --client，避免改错客户端。")
     rid, original, public, local = wb.resolve(args)
     entry = select_channel(rid, wb.runtime_entry(original, args.endpoint_id), local, args.mimo_plan)
-    protocol = args.protocol or CLIENTS[client][1]
-    if protocol != CLIENTS[client][1] and client not in ("params", "openclaw", "opencode"):
+    protocol = args.protocol or CLIENTS[client][1] or "chat"
+    if protocol not in protocols(client):
         raise ValueError("所选协议与目标客户端不匹配。")
-    if protocol == "messages" and client in ("openclaw", "opencode"):
-        raise ValueError("该目标支持自动配置 chat 或 responses。")
-    base, url, auth = endpoint_for(entry, protocol)
+    if protocol == "gemini":
+        base, url, auth = google_client.endpoint(entry)
+        if base != google_client.GOOGLE and (not local or entry.get("channel") != "private-relay"):
+            raise ValueError("自定义 Gemini 端点必须单独登记为本机私有中转，不能沿用官方渠道。")
+    else:
+        base, url, auth = endpoint_for(entry, protocol, prefer_api_key=client == "hermes")
     preview = args.action == "plan"
     domain = wb.trusted_domain(dict(entry, url=url), public, local, args.confirm_relay_url, preview)
     private = entry["channel"] == "private-relay"
@@ -147,18 +192,30 @@ def build(args):
         slug += "-" + args.endpoint_id.lower()
     name = "mc-" + slug
     vendor = entry["vendor"]
-    default_env = {"deepseek": "DEEPSEEK_API_KEY", "xiaomi": "MIMO_API_KEY",
+    default_env = {"google": "GEMINI_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "xiaomi": "MIMO_API_KEY",
                    "xiaomi-token-plan": "MIMO_TOKEN_PLAN_KEY"}.get(vendor)
     env = args.key_env or (default_env if not local else None) or name.upper().replace("-", "_") + "_API_KEY"
     if not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,116}(?:KEY|TOKEN)", env):
         raise ValueError("--key-env 只接受以 KEY 或 TOKEN 结尾的大写变量名，切勿传值。")
-    if (vendor == "xiaomi-token-plan" and env == "MIMO_API_KEY" or
-            vendor == "xiaomi" and env == "MIMO_TOKEN_PLAN_KEY"):
-        raise ValueError("小米按量和订阅不能复用对方的密钥变量。")
-    path = config_path(client, name, args.host_config)
+    wb.check_credential_name(env, domain, private)
+    # 配置来源不明时仍可给出公开参数，但不能猜路径或写文件。
+    reason = None
+    try:
+        path = config_path(client, name, args.host_config)
+    except ValueError as exc:
+        if args.host_config or client not in ADAPTERS:
+            raise
+        path, reason = None, str(exc)
+    except OSError:
+        if client not in ADAPTERS:
+            raise
+        path, reason = None, "无法确认客户端的配置目录。"
+
     result = dict(client=client, registryId=rid, provider=name, modelId=model, protocol=protocol,
                   base_url=base, url=url, auth=auth, keyIssuer=entry.get("keyIssuer", "用户确认的私有中转"), key_env=env,
                   path=str(path) if path else None, **match_registry.version_info(entry))
+    if reason:
+        result["reason"] = reason
     if private or specific:
         result["confirm_option"] = "--confirm-relay-url" if private else "--confirm-channel-url"
     return result, entry, domain, (rid, dict(entry, url=url), public, local)

@@ -1,12 +1,12 @@
 # 选择客户端、渠道和启动方式
 
-命令相对本 Skill 的完整目录执行，脚本仅用 Python 3 标准库。用 `python3 -B scripts/connect.py --help` 查看选项。环境变量只填写名称，如 `--key-env DEEPSEEK_API_KEY`。密钥由用户在本机安全设置，当前进程不可见时引导从设置好该变量的终端重启。不要把密钥写到命令、项目文件或聊天里。
+命令相对本 Skill 的完整目录执行，使用 Python 3。Hermes 自动写入另需 PyYAML，缺少时仍提供配置片段。用 `python3 -B scripts/connect.py --help` 查看选项。环境变量只填写名称，如 `--key-env DEEPSEEK_API_KEY`。密钥由用户在本机安全设置，当前进程不可见时引导从设置好该变量的终端重启。不要把密钥写到命令、项目文件或聊天里。
 
 ## 渠道和型号
 
 - `--id` 选已确认的登记项。方舟需要 `--endpoint-id` 传用户真实接入点编号。私有表在本机使用 `models_registry.local.json`，避免在多人共用或只读的分发目录保存。私有中转用 `--confirm-relay-url` 明确确认预览的完整 HTTPS 请求地址，单独登记的官方套餐用 `--confirm-channel-url`。确认前仅预览。
 - [小米 MiMo](https://mimo.mi.com/docs/zh-CN/price/tokenplan/quick-access) 的官方 V2.6 Pro / Flash 用 `--mimo-plan payg` 选按量，变量默认 `MIMO_API_KEY`。Token Plan 按用户控制台的地址选 `cn`、`sgp` 或 `ams`，变量默认 `MIMO_TOKEN_PLAN_KEY`。不靠所在地猜地区。已知套餐时不要再问。不要从账号或浏览器提取密钥。
-- 如果用户要同时接两种小米渠道，分别预览和配置。Codex、Claude Code、OpenCode、OpenClaw 使用独立名称。WorkBuddy 按型号区分，已有同名不同渠道时停止，保留原条目。对于本地已有的小米自定义渠道，按独立登记项核实，不再加 `--mimo-plan`。
+- 如果用户要同时接两种小米渠道，分别预览和配置。Codex、Claude Code、OpenCode、OpenClaw、ZCode、MiMo Code 和 Hermes 使用独立名称。WorkBuddy 按型号区分，已有同名不同渠道时停止，保留原条目。对于本地已有的小米自定义渠道，按独立登记项核实，不再加 `--mimo-plan`。
 - 对固定模型平台、非本机或不支持的设置表单，用 `--client params` 加实际 `--protocol chat`、`responses` 或 `messages` 提供字段。交付型号、基址或完整地址、鉴权方式、能力依据、限制与核对日期。只有明确允许带密钥验证时才加 `--verify`。
 
 ## Codex CLI
@@ -40,4 +40,4 @@ python3 -B scripts/connect.py "mimo pro" --client claude-code --mimo-plan cn --l
 
 ## Cursor
 
-按 [Cursor 的 API Keys 设置](https://cursor.com/docs/settings/api-keys)确认当前版本支持的服务商和模型，再在本机填写并点 Verify。使用前说明请求可能经过 Cursor 服务。只有当前界面确实提供对应基址设置时才填基址。用新聊天选定型号并核对回复，不推断所有补全或后台功能都能用自带密钥。不要修改客户端内部数据库。
+按 [Cursor 的 API Keys 设置](https://cursor.com/docs/settings/api-keys)确认当前版本支持的服务商和模型，再在本机按当前界面保存或验证。使用前说明请求可能经过 Cursor 服务。只有当前界面确实提供对应基址设置时才填基址。用新聊天选定型号并核对回复，不推断所有补全或后台功能都能用自带密钥。不要修改客户端内部数据库。

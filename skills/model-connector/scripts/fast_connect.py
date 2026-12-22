@@ -451,6 +451,26 @@ def runtime_entry(reg, endpoint_id):
     return reg
 
 
+def check_credential_name(name, domain, private):
+    """只对已知的凭据名称作渠道约束。不能据此推断自定义变量中的真实凭据属于谁。"""
+    reserved = {
+        "GEMINI_API_KEY": ("generativelanguage.googleapis.com",),
+        "GOOGLE_API_KEY": ("generativelanguage.googleapis.com",),
+        "DEEPSEEK_API_KEY": ("api.deepseek.com",),
+        "MIMO_API_KEY": (MIMO_PAYG_HOST,), "MIMO_TOKEN_PLAN_KEY": MIMO_PLAN_HOSTS,
+        "OPENAI_API_KEY": ("api.openai.com",), "CODEX_API_KEY": ("api.openai.com",),
+        "ANTHROPIC_API_KEY": ("api.anthropic.com",), "ANTHROPIC_AUTH_TOKEN": ("api.anthropic.com",),
+        "DASHSCOPE_API_KEY": ("dashscope.aliyuncs.com",), "ZHIPU_API_KEY": ("open.bigmodel.cn",),
+        "OPENROUTER_API_KEY": ("openrouter.ai",), "MOONSHOT_API_KEY": ("api.moonshot.cn", "api.kimi.com"),
+    }
+    if not name:
+        return
+    upper = name.upper()
+    if (upper.startswith(("GITHUB_", "GH_", "AWS_", "GITLAB_", "CLOUDFLARE_", "SSH_", "SLACK_"))
+            or (upper in reserved and (private or domain not in reserved[upper]))):
+        fail("credential", "该密钥变量属于另一服务或渠道，请指定独立的模型密钥变量。")
+
+
 def key_matches_channel(entry, key):
     """小米官方的两类凭证不能混用。前缀匹配不能证明密钥有效或套餐地区正确。"""
     host = urlsplit(entry["url"]).hostname
@@ -572,6 +592,7 @@ def main(argv=None, *, resolved=None):
     host_path = os.path.expanduser(args.host_config)
     host, sig = read_stable(host_path)
     host_entry = find_host_entry(host, reg["modelId"])
+    check_credential_name(getattr(args, "key_env", None), domain, reg["channel"] == "private-relay")
     source = check_key_source(host, host_entry, getattr(args, "key_env", None))
     report = {"step": args.cmd, "registryId": registry_id, "modelId": reg["modelId"],
               "host_format": "object" if isinstance(host, dict) else "array", "key_source": source,

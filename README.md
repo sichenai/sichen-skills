@@ -41,7 +41,15 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 
 版本号在各 Skill 的文件头，model-connector 使用 `metadata.version`。model-connector 的自动接入需要安装完整目录，单独复制说明文件只提供手动操作指引。
 
-例如把完整的 `model-connector` 文件夹放到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`。已有同名目录时先保留私人配置。重启会话后可以说“用 model-connector 给 Claude Code 加一个小米 MiMo Pro，我用中国区 Token Plan。先预览，保留原来的默认模型。” 不用把密钥发给助手。
+### model-connector v1.24.0
+
+用能运行本机脚本的助手安装完整的 [model-connector](./skills/model-connector/SKILL.md)。比如把整个目录放进 `~/.agents/skills/`，再到助手的技能列表里核对。已有安装先备份，保留 `models_registry.local.json`。例句：“用 model-connector 给这台电脑上的 ZCode 加一个 DeepSeek 官网的 Flash，先让我看改动，保留默认模型。”
+
+- **新增本地配置**。ZCode、MiMo Code、Hermes Agent。Hermes 自动合并 YAML 需要 PyYAML，缺少时返回设置片段。支持的 Antigravity CLI 可另存 Gemini API 会话设置。
+- **只给填写指引**。Xiaomi MiMo 桌面版和 Cursor。小米账号授权由本人处理。
+- **Gemini 应用**。直接[下载 Gemini 轻量包](https://github.com/sichenai/sichen-skills/raw/main/downloads/model-connector-gemini.zip)，按[上传说明](./skills/model-connector/references/google.md)创建技能。仅含两份文本，不能发送测试或改本机配置。不要上传个人安装目录。
+
+安装 Skill 的助手和添加模型的客户端可以不同。新入口默认只预览，写配置、接口请求和客户端对话分别授权。实际范围见[客户端说明](./skills/model-connector/SKILL.md#从预览到接入)。
 
 ## Skill 清单
 
@@ -52,7 +60,7 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 | [clarify-until-clear](./skills/clarify-until-clear/SKILL.md) | 反复澄清确认模式：只在"不问就很可能做错"时提问，最小充分提问，收敛后动手 | 需求模糊、意图不明、大任务启动前 |
 | [browser-login-reuse](./skills/browser-login-reuse/SKILL.md) | 浏览器自动化登录态复用：Chrome 登录一次导出 storageState，之后跨会话注入复用，AI 替你操作需要登录的网站 | 控制台查额度、面板配置、表单提交、上传文件等事务性操作 |
 | [adversarial-review](./skills/adversarial-review/SKILL.md) | 对抗性审查（AI 审 AI）：攻击者视角验收 AI 交付的方案/设计/代码——先核验交付真实性（需求缩水/虚假声明/幻觉依赖），再做四维破坏测试，输出带攻击路径和风险定级的报告 | agent 交付后验收、跨工具方案把关、交接文档核验 |
-| [model-connector](./skills/model-connector/SKILL.md) | 按用途选模型、核对 Key 渠道，在 WorkBuddy、Codex CLI、Claude Code、OpenCode、OpenClaw 添加模型。前 3 种可按条件验证客户端对话。[范围与条件](./skills/model-connector/references/clients.md) | 找免费 API、接入第三方模型、排查原有连接、验证识图与工具能力。覆盖范围见[公开模型表](./skills/model-connector/models_registry.json)。 |
+| [model-connector](./skills/model-connector/SKILL.md) | 按用途选模型、核对 Key 渠道，在 8 款客户端添加模型，另有 Antigravity CLI 会话设置和 Gemini 轻量包。[范围与条件](./skills/model-connector/SKILL.md#从预览到接入) | 找免费 API、接入第三方模型、排查原有连接、验证识图与工具能力。覆盖范围见[公开模型表](./skills/model-connector/models_registry.json)。 |
 
 ## 设计原则
 

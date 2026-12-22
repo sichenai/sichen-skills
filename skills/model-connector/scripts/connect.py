@@ -14,14 +14,17 @@ import sys
 import client_config as config
 import fast_connect as wb
 import routes
+import google_client
+import mimo_clients
 
 
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("phrase", nargs="?", help="型号或别名，不传密钥")
     ap.add_argument("--detect", action="store_true", help="只检查运行环境线索及命令是否可见")
-    ap.add_argument("--client", choices=routes.CLIENTS, help="要配置的目标，允许与运行 Skill 的 Agent 不同")
-    ap.add_argument("--protocol", choices=routes.PROTOCOLS)
+    ap.add_argument("--clients", action="store_true", help="按客户端列出协议、接入方式及验证边界")
+    ap.add_argument("--client", type=lambda c: routes.ALIASES.get(c.lower(), c.lower()), choices=routes.CLIENTS, help="要配置的目标，允许与运行 Skill 的 Agent 不同")
+    ap.add_argument("--protocol", choices=(*routes.PROTOCOLS, "gemini"))
     ap.add_argument("--id", help="选择有歧义的登记项")
     ap.add_argument("--endpoint-id", help="方舟接入点编号")
     ap.add_argument("--mimo-plan", choices=routes.MIMO_PLANS, help="payg 按量，Token Plan 按控制台地区选 cn/sgp/ams")
@@ -33,21 +36,29 @@ def parse(argv):
     ap.add_argument("--verify", action="store_true", help="已获准使用所选凭证向目标接口发送一次文本请求")
     ap.add_argument("--image", action="store_true", help="已获准追加一次图片请求")
     ap.add_argument("--host-chat", action="store_true", help="已获准追加一次客户端对话，实际请求数取决于客户端")
-    ap.add_argument("--launch", action="store_true", help="用户在本机终端用独立配置打开 Claude Code 交互会话")
+    ap.add_argument("--launch", action="store_true", help="用户在本机用独立配置打开 Claude Code 或 Antigravity CLI")
     args = ap.parse_args(argv)
     args.action = ("launch" if args.launch else "run" if args.write and args.verify else
                    "apply" if args.write else "verify" if args.verify else "plan")
-    if args.detect:
+    if args.detect or args.clients:
         if args.action != "plan" or args.host_chat or args.image:
-            raise ValueError("--detect 只能单独检查环境。")
+            raise ValueError("--detect 和 --clients 只能查看信息。")
+        return args
+    if args.client in routes.FORM_CLIENTS and args.action != "plan":
+        raise ValueError("此目标只提供咨询或表单指引，不写配置、不发送请求。")
+    if args.client == "gemini" and not args.phrase and not args.id and not args.host_chat and not args.image:
+        if args.protocol or args.key_env or args.endpoint_id or args.host_config or args.mimo_plan:
+            raise ValueError("查看 Gemini 轻量包请仅传 --client gemini，查询参数请同时指定目标型号。")
         return args
     if not args.phrase and not args.id:
         raise ValueError("请传入型号或登记项编号，或用 --detect 查看当前环境。")
     if (args.host_chat or args.image) and not args.verify:
         raise ValueError("--image 和 --host-chat 需要先授权 --verify。")
-    if args.launch and (args.client != "claude-code" or args.write or args.verify):
-        raise ValueError("--launch 只用于已配置的 Claude Code，请单独启动。")
-    if args.host_chat and args.client not in ("workbuddy", "codex", "claude-code"):
+    if args.launch and (args.client not in ("claude-code", "antigravity") or args.write or args.verify):
+        raise ValueError("--launch 只用于已配置的 Claude Code 或 Antigravity CLI，请单独启动。")
+    if (args.client == "antigravity" or args.protocol == "gemini") and args.image:
+        raise ValueError("Gemini 原生探测目前只核对文本，尚不支持图片验证。")
+    if args.host_chat and args.client not in routes.CHAT_CLIENTS:
         raise ValueError("此客户端需要在界面中确认实际回复，不能自动发起实聊。")
     return args
 
@@ -96,7 +107,8 @@ def probe(plan, key, domain, kind):
 
 
 def verify(args, report, key, domain, files):
-    smoke = probe(report, key, domain, "smoke")
+    smoke = (google_client.smoke(report, key, domain) if report["protocol"] == "gemini"
+             else probe(report, key, domain, "smoke"))
     report["probes"] = {"smoke": smoke}
     report["api_verified"] = smoke == "ok-200"
     if not report["api_verified"]:
@@ -138,22 +150,29 @@ def claude_command(args, plan):
     return subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
 
 
-def launch_claude(plan, key):
+def launch_client(plan, key):
     if not sys.stdin.isatty():
-        raise ValueError("请在用户本机的交互终端启动 Claude Code。")
+        raise ValueError("请在用户本机的交互终端启动客户端。")
     # 不修改父进程，也不把已有登录或另一个厂商的密钥传入这次会话。
     keep = ("HOME", "PATH", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "APPDATA", "LOCALAPPDATA",
             "SHELL", "TERM", "TERM_PROGRAM", "COLORTERM", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
             "USER", "LOGNAME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")
     env = {k: os.environ[k] for k in keep if k in os.environ}
+    if plan["client"] == "antigravity":
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        return google_client.launch(plan, key, env)
     env.update(config.claude_env(plan, key))
     os.execvpe("claude", ["claude", "--setting-sources", "", "--settings", plan["path"],
                          "--model", plan["modelId"]], env)
 
 
 def execute(args):
+    if args.clients:
+        return 0, routes.capabilities()
     if args.detect:
         return 0, routes.detect()
+    if args.client == "gemini" and not args.phrase and not args.id:
+        return 0, google_client.consultation()
     p, entry, domain, resolved = routes.build(args)
     client = p["client"]
     if client == "workbuddy":
@@ -161,22 +180,39 @@ def execute(args):
     key = os.getenv(p["key_env"]) if args.verify or args.launch else None
     if key and not wb.key_matches_channel(p, key):
         return 1, dict(p, status="channel_mismatch", summary="小米密钥与所选计费渠道不符，未写入或发送。")
-    if client in ("cursor", "params"):
-        if args.write or (client == "cursor" and args.verify):
-            raise ValueError("此目标仅交付参数，请在设置中核对提供方、模型、地址和客户端的验证按钮。")
+    if client in routes.FORM_CLIENTS or client == "params":
+        if args.write or (client in routes.FORM_CLIENTS and args.action != "plan"):
+            raise ValueError("此目标不支持写入或客户端验证。")
         if not args.verify:
             if client == "cursor":
-                p["hint"] = "先核对 Cursor 支持的提供方和模型，再用 API Keys 设置中的 Verify。"
+                p["hint"] = "请在模型设置里先确认提供方和型号受支持，再按当前界面保存或验证。"
+            elif client == "mimo-desktop":
+                p.update(mimo_clients.describe(p, entry))
+            elif client == "gemini":
+                return 0, dict(p, **google_client.consultation())
             return 0, dict(p, status="parameters", summary="仅列出渠道参数，未改设置，尚未确认客户端支持。")
         files = {}
     else:
-        before, files = config.prepare(p, entry)
+        adapter = routes.ADAPTERS.get(client)
+        if adapter:
+            p.update(adapter.describe(p, entry))
+        try:
+            if p.get("reason"):
+                raise ValueError(p["reason"])
+            before, files = config.prepare(p, entry)
+        except (OSError, ValueError) as error:
+            if not adapter:
+                raise
+            # 只交付按公开表和选定渠道生成的字段，绝不输出旧文件或在失败后发请求。
+            reason = str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError) else "无法读取目标配置。"
+            return 1, dict(p, status="manual_required", reason=reason,
+                           summary="保留原配置，未发请求。请先解决冲突或按对应客户端说明手动设置。")
         p["changes"] = [str(f) for f in files if before[f] != files[f]]
         if client == "codex":
             p["select"] = "codex --profile " + p["provider"]
         elif client == "claude-code":
             p["select"] = claude_command(args, p)
-        else:
+        elif not adapter:
             p["select"] = p["provider"] + "/" + p["modelId"]
         if client == "openclaw":
             p["notice"] = "网关可能自动重载，请先确认服务能读取目标环境变量。"
@@ -193,7 +229,7 @@ def execute(args):
     if not key or re.search(r"[\s\x00]|\$\{", key):
         return 2, dict(p, status="needs_key", summary="请在本机设置所列环境变量，勿将密钥发送到聊天。")
     if args.launch:
-        launch_claude(p, key)
+        launch_client(p, key)
     return verify(args, p, key, domain, files)
 
 

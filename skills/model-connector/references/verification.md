@@ -12,11 +12,11 @@
 
 | 客户端 | 配置 | 验证要点 |
 | --- | --- | --- |
-| [WorkBuddy / CodeBuddy](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/workbuddy/) | Chat Completions 完整地址 `https://api.deepseek.com/v1/chat/completions`，Bearer 鉴权 | 先确认配置结构。自动脚本只接受顶层为数组的模型列表。遇到含 `models` 的对象，保留原文件并按该客户端文档给参数。 |
+| [WorkBuddy / CodeBuddy](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/workbuddy/) | Chat Completions 完整地址 `https://api.deepseek.com/v1/chat/completions`，Bearer 鉴权 | 先确认配置结构。支持原有数组，或同时有 `models` 与 `availableModels` 的对象。其他结构只提供参数。 |
 | [Codex](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/) | `base_url` 填 `https://api.deepseek.com`，`wire_api` 填 `responses`，Bearer 鉴权 | [Responses](https://api-docs.deepseek.com/zh-cn/guides/responses_api/) 请求发往 `/responses`。多轮对话由客户端带上历史，不能依赖 `previous_response_id`。 |
 | [Claude Code](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/claude_code/) | `ANTHROPIC_BASE_URL` 填 `https://api.deepseek.com/anthropic`，在本地设置 `ANTHROPIC_AUTH_TOKEN` | [Messages](https://api-docs.deepseek.com/zh-cn/api/create-message/) 客户端会追加 `/v1/messages`，HTTP 支持 `x-api-key` 或 Bearer。官方示例里的 `[1m]` 只用于客户端配置。 |
 
-本包的 `probe.py` 只测 Chat Completions。另两种协议按文档提供参数，须在相应协议和目标客户端分别验证。
+`probe.py` 的 `--protocol chat|responses|messages` 分别对应以上三种协议，传完整请求地址。按所选渠道用 `--auth bearer` 或 `--auth x-api-key`。Messages 会附带版本头。凭证请求拒绝重定向。接口和客户端分开验收。
 
 [1214 公告](https://api-docs.deepseek.com/zh-cn/news/news261214/)提到并行工具调用和自动电脑操作。核验前者时，检查客户端能否处理同一轮的多次调用。Chat Completions 的每个调用都要按 [tool_call_id](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/) 分别回传结果。一次工具探测无法确认并行执行。[自动电脑操作](https://api-docs.deepseek.com/zh-cn/guides/computer_use/)还需要客户端工具和用户授权。DeepSeek 的 Responses API 会忽略内置的 `computer_use` 工具。单凭模型接通或识图成功，不能报告已能操作电脑。
 
@@ -24,10 +24,10 @@
 
 - 已实测且没有近期异常的型号做一次最简文本请求。用户明说跳过时，标明已验证日期和本次空缺。用户选择了识图时另外测图片。参考当前项的验证日期，不能用一次文本复验刷新全能力保证。
 - 查到退役公告、复核到期或近 90 天缺可靠记录时，先核实官方目录。遇到 400、404、图片或工具故障时针对失败项复查。只有文档或估算、私有覆盖改了地址或型号、或用户要求全面验证时，补测输入、输出、图片和客户端实际请求形态。告诉用户预计调用次数，全量通常数次，二分上限另计。配额紧张时先确定预算。
-- `probe.py smoke` 核实 Chat Completions 的可见回复，`smoke --stream` 检查流式消息中的文本，`image` 核对红色样图答案，`tool` 检查工具调用字段。流式结果只有心跳或结束帧时，文本输出待验；图片答错时，识图效果待验。独立运行带凭证的探针，使用 `--key -` 从安全本地输入读取，并传从渠道清单或已确认的私有端点取得的 `--expect-domain`。
-- `output-limit` 验证指定的最大输出参数是否被接口接受。短回复只能证明参数被接受。参数被明确拒绝时才进行二分，最多八轮；没收敛时记录区间。429 限流按 2、8、30 秒退避，持续限流则停止，保留已知数据。
+- `probe.py smoke` 核实所选协议的可见回复，`smoke --stream` 检查流式消息中的文本，`image` 核对红色样图答案，`tool` 检查工具调用字段。流式结果只有心跳或结束帧时，文本输出待验；图片答错时，识图效果待验。独立运行带凭证的探针，使用 `--key -` 从安全本地输入读取，并传从渠道清单或已确认的私有端点取得的 `--expect-domain`。
+- `output-limit` 验证指定的最大输出参数是否被接口接受。短回复只能证明参数被接受。参数被明确拒绝时才进行二分，最多八轮；没收敛时记录区间。上限探测只支持 Chat Completions。独立探针默认在 429 后按 2、8、30 秒退避。只授权一次时，对文本、图片、工具加 `--no-retry`。新入口已为每项加此限制，限流时停止。
 - `context-metadata` 是无需 Key 的公开目录查询。查上下文时区分总窗口、输入和输出，合计上限要预留输出。需要读错误提示披露的边界时，可额外跑 `input-limit`；先明确预计 token 成本，大于 50,000 的输入需要 `--confirm`。对窗口仍无可靠数据时注明估值来源及适用局限。
-- 宿主日志或 CLI 只能提供所在层级的证据。外部 WorkBuddy CLI 可使用 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`。命令行环境连续两次失败就交付已有结果，外部进程单次限时。将需要以后补测的项目、日期和触发条件记入 `curation_backlog.md`。多次接同型号时复用本次会话里仍适用的结果。
+- 宿主日志或 CLI 只能提供所在层级的证据。外部 WorkBuddy CLI 可使用 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`。命令行环境连续两次失败就交付已有结果，外部进程单次限时。需留待补测时，在用户授权的本机记录中只记脱敏结论。多次接同型号时复用本次会话里仍适用的结果。
 
 ## 根据报错定位
 

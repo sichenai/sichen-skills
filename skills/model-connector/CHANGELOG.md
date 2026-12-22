@@ -1,5 +1,12 @@
 # model-connector 更新日志
 
+## 2026-12-22 · v1.23.0
+
+- 新入口 `scripts/connect.py` 默认预览。分别选择写配置、接口验证和客户端对话。识别运行环境线索，允许给另一款客户端配置模型。缺少目标或协议依据时停在确认步骤。
+- Codex CLI 和 Claude Code 采用独立配置，原默认模型不变。OpenCode、OpenClaw 合并可识别的 JSON。WorkBuddy 兼容原有数组和同时含 models、availableModels 的对象。Cursor 提供设置指引。
+- 支持 Chat Completions、Responses 和 Anthropic Messages 的文本、流式文本、图片与工具测试。独立验证凭证用 `--key -`，取消明文命令行传值。按量付费和 Token Plan 分开选地址、凭证变量和配置名。
+- 用真实 Codex CLI、Claude Code CLI 和本机模拟接口验证加载与对话，其他端做离线回归。未使用真实厂商密钥。单条客户端对话可能包含多次请求。
+
 ## 2026-12-15 · v1.22.1
 
 - “接 DeepSeek 1214”和“DeepSeek V4.1 1214”可匹配官方 Flash。配置与请求仍使用 `deepseek-flash`。匹配和配置报告另列当前发布版本、核对日期和出处。

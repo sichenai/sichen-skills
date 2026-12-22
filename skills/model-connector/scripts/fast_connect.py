@@ -22,9 +22,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(HERE)
 DEFAULT_HOST = os.path.expanduser("~/.workbuddy/models.json")
 
-# 宿主元数据字段 = 注册表同名字段（apiKey / name 除外，永不触碰）
+# 只更新登记的元数据。已有名称和凭证保持原样。
 META_FIELDS = ["url", "vendor", "supportsToolCall", "supportsImages", "supportsReasoning",
                "maxInputTokens", "maxOutputTokens"]
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+MIMO_PAYG_HOST = "api.xiaomimimo.com"
+MIMO_PLAN_HOSTS = {"token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com",
+                   "token-plan-ams.xiaomimimo.com"}
 
 
 def emit(obj):
@@ -36,15 +40,23 @@ def fail(step, detail, **kw):
     sys.exit(1)
 
 
+def unique_object(pairs):
+    # json.load 默认静默丢弃重名字段。用户配置含歧义时，不能按最后一个值覆盖原文件。
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("JSON 字段重复")
+    return result
+
+
 def load_json(path):
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+            return json.load(f, object_pairs_hook=unique_object)
+    except (OSError, ValueError):
         return None
 
 
-def atomic_write_json(path, data):
+def atomic_write_json(path, data, *, expected=None):
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".fc_", suffix=".json")
     try:
@@ -52,6 +64,11 @@ def atomic_write_json(path, data):
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
+        # 写完临时文件再核对，尽量缩短最终检查与替换之间的窗口。
+        if expected is not None:
+            if os.path.islink(path):
+                fail("io", "不会覆盖符号链接，请确认实际配置路径")
+            assert_not_modified(path, *expected)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -87,7 +104,7 @@ def read_stable(path):
         data = load_json(path)
         if data is not None and file_sig(path) == sig1:
             return data, sig1
-    fail("io", "文件读取期间持续被修改，无法取得稳定快照: %s" % path)
+    fail("io", "无法取得稳定快照，请检查文件是否被修改、JSON 是否有效或是否有重复字段")
 
 
 def assert_not_modified(path, sig_entry, snapshot):
@@ -101,12 +118,19 @@ def assert_not_modified(path, sig_entry, snapshot):
 # ---------------- 注册表层 ----------------
 
 def run_match(phrase):
-    """调 match_registry.py，返回 (status, payload)。非零退出码也带 JSON 输出。"""
+    """复用匹配逻辑，避免在预览时启动额外进程或创建缓存。"""
+    public = load_json(os.path.join(SKILL_DIR, "models_registry.json"))
+    local_path = os.path.join(SKILL_DIR, "models_registry.local.json")
+    local = load_json(local_path) if os.path.exists(local_path) else {}
     try:
-        r = subprocess.run([sys.executable, os.path.join(HERE, "match_registry.py"), phrase, "--dir", SKILL_DIR],
-                           capture_output=True, text=True, timeout=10)
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        if not isinstance(local, dict) or not isinstance(local.get("models", {}), dict):
+            raise ValueError
+        _, result = match_registry.match(public, local, phrase)
+        if result["status"] != "unique":
+            for hit in result.get("hits", []) + result.get("tombstone_hits", []):
+                hit.pop("url", None)
+        return result
+    except (TypeError, ValueError, KeyError, AttributeError):
         return {"status": "registry_unavailable", "detail": "注册表匹配未完成"}
 
 
@@ -128,17 +152,52 @@ def locate_entry_layer(model_id):
 # ---------------- 宿主层 ----------------
 
 def check_host_shape(host):
-    if not isinstance(host, list) or any(
+    """识别原有数组，或同时声明 models 和 availableModels 的 CodeBuddy 对象。"""
+    if isinstance(host, dict):
+        enabled = host.get("availableModels")
+        if (not isinstance(enabled, list)
+                or any(not isinstance(mid, str) or not mid.strip() for mid in enabled)
+                or len(set(enabled)) != len(enabled)):
+            fail("host_config", "无法识别 availableModels，请核对可用模型 ID 列表")
+        models = host.get("models")
+    else:
+        models = host
+    if not isinstance(models, list) or any(
             not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
-            or not entry["id"].strip() for entry in host):
+            or not entry["id"].strip() for entry in models):
         fail("host_config", "无法识别 WorkBuddy 模型列表，请核对宿主和配置格式")
-    if len({entry["id"] for entry in host}) != len(host):
+    if len({entry["id"] for entry in models}) != len(models):
         fail("host_config", "模型列表存在重复 id，请先确认对应条目")
+    return models
 
 
 def find_host_entry(host, model_id):
-    check_host_shape(host)
-    return next((m for m in host if m["id"] == model_id), None)
+    return next((m for m in check_host_shape(host) if m["id"] == model_id), None)
+
+
+def check_key_source(host, entry, key_env):
+    """验证引用格式和来源，不读取环境变量值。已有凭证不允许被命令行静默替换。"""
+    raw = (entry or {}).get("apiKey")
+    if raw is not None and not isinstance(raw, str):
+        fail("host_config", "无法识别已有凭证格式，请在客户端本地核对")
+    if key_env is not None:
+        if not ENV_NAME.fullmatch(key_env):
+            fail("credential", "--key-env 只接受环境变量名")
+        if not isinstance(host, dict):
+            fail("credential", "数组格式请在客户端本地填写凭证，不要传 --key-env")
+        if raw and raw != "${" + key_env + "}":
+            fail("credential", "已有凭证与指定的环境变量引用不一致，请先在本地核对")
+    if raw and (raw.startswith("$") or "${" in raw):
+        if (not isinstance(host, dict) or not raw.startswith("${") or not raw.endswith("}")
+                or not ENV_NAME.fullmatch(raw[2:-1])):
+            fail("credential", "无法识别凭证引用，请在客户端本地核对")
+        return "environment"
+    return "client" if raw and raw.strip() else "missing"
+
+
+def display_previous(value):
+    # 原地址的路径、查询参数或错误填入的旧字段可能含有秘密。
+    return value if value is None or isinstance(value, (int, float)) else "已设置"
 
 
 def diagnose(reg, host_entry):
@@ -150,33 +209,36 @@ def diagnose(reg, host_entry):
     for f in META_FIELDS:
         exp, cur = reg.get(f), host_entry.get(f)
         if exp is not None and cur != exp:
-            defects.append({"field": f, "current": cur, "expected": exp, "action": "fix 覆盖为注册表值"})
+            defects.append({"field": f, "current": display_previous(cur), "expected": exp,
+                            "action": "fix 覆盖为注册表值"})
     return defects
 
 
-def apply_fix(reg, host, host_path, dry_run, sig_entry):
-    """修宿主条目元数据（不动 apiKey/name）。返回 (new_host, changed_fields, created)。
-
-    防并发：snapshot 在任何修改前冻结入口状态，写前 assert_not_modified
-    覆盖「入口读入→写入」全程（10/21 Zcode 复审 P2 修复）。
-    """
+def apply_fix(reg, host, host_path, dry_run, sig_entry, key_env=None):
+    """仅修改副本中的目标条目及其可见性，写前核对整个原文件。"""
     model_id = reg["modelId"]
-    snapshot = copy.deepcopy(host)  # 入口状态内容快照（修改前冻结）
+    snapshot = host
+    host = copy.deepcopy(snapshot)
     entry = find_host_entry(host, model_id)
     created = entry is None
     if created:
         entry = {"id": model_id, "name": model_id, "apiKey": ""}
-        host = host + [entry]
+        check_host_shape(host).append(entry)
     changed = []
+    if isinstance(host, dict) and model_id not in host["availableModels"]:
+        host["availableModels"].append(model_id)
+        changed.append({"field": "availableModels", "add": model_id})
+    if key_env and not entry.get("apiKey"):
+        entry["apiKey"] = "${" + key_env + "}"
+        changed.append({"field": "apiKey", "to": "环境变量引用"})
     for f in META_FIELDS:
         exp = reg.get(f)
         if exp is not None and entry.get(f) != exp:
-            changed.append({"field": f, "from": entry.get(f), "to": exp})
+            changed.append({"field": f, "from": display_previous(entry.get(f)), "to": exp})
             entry[f] = exp
     if dry_run or not (created or changed):
         return host, changed, created
-    assert_not_modified(host_path, sig_entry, snapshot)
-    atomic_write_json(host_path, host)
+    atomic_write_json(host_path, host, expected=(sig_entry, snapshot))
     back = load_json(host_path)
     if back != host:
         fail("fix", "写后配置与预期不符，请重新检查宿主中的条目")
@@ -185,12 +247,14 @@ def apply_fix(reg, host, host_path, dry_run, sig_entry):
 
 # ---------------- 探针层 ----------------
 
-def run_probe(subcmd, url, model_id, key, expect_domain, timeout=90):
+def run_probe(subcmd, url, model_id, key, expect_domain, timeout=90, *, no_retry=False):
     """调 probe.py 子命令，key 经 stdin 传入。返回 (ok, payload)。"""
     cmd = [sys.executable, os.path.join(HERE, "probe.py"), subcmd,
            "--url", url, "--model", model_id, "--key", "-", "--timeout", str(timeout)]
     if expect_domain:
         cmd += ["--expect-domain", expect_domain]
+    if no_retry:
+        cmd.append("--no-retry")
     try:
         r = subprocess.run(cmd, input=key + "\n", capture_output=True, text=True, timeout=timeout)
         payload = json.loads(r.stdout.strip().splitlines()[-1])
@@ -209,8 +273,9 @@ def run_cli(args, cwd, timeout):
 
 def host_evidence(model_id, host_path, request_chat):
     load = {"checked": False, "loaded": None}
-    chat = {"checked": False, "verified": False, "detail": "未请求客户端实聊"}
-    if os.path.realpath(host_path) != os.path.realpath(DEFAULT_HOST):
+    chat = {"checked": False, "verified": False,
+            "detail": "待确认客户端加载" if request_chat else "未请求客户端实聊"}
+    if os.path.abspath(host_path) != os.path.abspath(DEFAULT_HOST):
         load["detail"] = "指定的配置文件是否由当前 CLI 加载尚未确认"
         return load, chat
     selector = "custom-local:" + model_id
@@ -292,8 +357,7 @@ def book_registry(registry_id, observed, probe_results, backlog_text):
     prefix, dot, revision = version.rpartition(".")
     data["version"] = (prefix + "." + str(int(revision) + 1)
                        if dot and revision.isdigit() else version + ".1")
-    assert_not_modified(path, sig_entry, snapshot)
-    atomic_write_json(path, data)
+    atomic_write_json(path, data, expected=(sig_entry, snapshot))
     out = {"registry_path": path, "probeVerifiedOn": {k: today for k in probe_results}, "version": data["version"]}
     if backlog_text:
         bl = os.path.join(SKILL_DIR, "curation_backlog.md")
@@ -387,19 +451,39 @@ def runtime_entry(reg, endpoint_id):
     return reg
 
 
-def verify(reg, host_path, host_entry, domain, args):
-    key = host_entry.get("apiKey") if host_entry else None
-    if not isinstance(key, str) or not key.strip():
-        fail("verify", "请在宿主本地填入该渠道的凭证", need_key=True)
-    if host_entry.get("url") != reg["url"]:
-        fail("verify", "宿主条目与选定渠道端点不一致，请先检查并修正配置")
-    smoke_ok, smoke = run_probe("smoke", reg["url"], reg["modelId"], key, domain)
+def key_matches_channel(entry, key):
+    """小米官方的两类凭证不能混用。前缀匹配不能证明密钥有效或套餐地区正确。"""
+    host = urlsplit(entry["url"]).hostname
+    if host == MIMO_PAYG_HOST:
+        return bool(re.fullmatch(r"sk-[^\s\x00]+", key))
+    if host in MIMO_PLAN_HOSTS:
+        return bool(re.fullmatch(r"t?tp-[^\s\x00]+", key))
+    return True
+
+
+def verify(reg, host_path, host_entry, domain, args, *, host, key, applied=None):
+    if not host_entry or host_entry.get("url") != reg["url"]:
+        fail("verify", "宿主缺少目标条目或端点不一致，请先检查并修正配置")
+    if args.key_env and host_entry.get("apiKey") != "${" + args.key_env + "}":
+        fail("credential", "目标条目没有使用指定的环境变量，请先核对配置")
+    if not isinstance(key, str) or not key or re.search(r"\s|\x00|\$\{", key):
+        hint = "已核对本地配置，" if applied is not None else ""
+        fail("verify", hint + "请在本地检查凭证或环境变量是否已正确设置",
+             need_key=True, status="needs_key", fix_applied=applied)
+    smoke_ok, smoke = run_probe("smoke", reg["url"], reg["modelId"], key, domain, no_retry=args.no_retry)
     probes = {"smoke": smoke.get("result")}
     image_ok = True
     if args.image and smoke_ok:
-        image_ok, image = run_probe("image", reg["url"], reg["modelId"], key, domain)
+        image_ok, image = run_probe("image", reg["url"], reg["modelId"], key, domain, no_retry=args.no_retry)
         probes["imageInput"] = image.get("result")
-    load, chat = host_evidence(reg["modelId"], host_path, args.host_chat and smoke_ok)
+    if isinstance(host, dict) and reg["modelId"] not in host["availableModels"]:
+        load = {"checked": False, "loaded": None, "detail": "目标未列入 availableModels"}
+        chat = {"checked": False, "verified": False, "detail": "待启用目标模型"}
+    elif load_json(host_path) != host:
+        load = {"checked": False, "loaded": None, "detail": "接口验证期间配置发生变化，请重新核对"}
+        chat = {"checked": False, "verified": False, "detail": "已跳过客户端实聊"}
+    else:
+        load, chat = host_evidence(reg["modelId"], host_path, args.host_chat and smoke_ok)
     if not smoke_ok:
         # 限流、临时服务故障、缺少有效回复等只能说明这一轮缺乏连接证据。
         http_status = smoke.get("status_code")
@@ -424,7 +508,7 @@ def verify(reg, host_path, host_entry, domain, args):
             "api_verified": smoke_ok, "probes": probes, "host_load": load, "host_chat": chat}
 
 
-def main():
+def main(argv=None, *, resolved=None):
     ap = argparse.ArgumentParser(description="WorkBuddy 接入配置与分层验证")
     ap.add_argument("--host-config", default=DEFAULT_HOST, help="WorkBuddy 模型列表 JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -441,6 +525,9 @@ def main():
             parser.add_argument("--confirm-relay-url", help="用户已明确确认的私有中转完整 HTTPS 端点")
         if command in ("fix", "run"):
             parser.add_argument("--dry-run", action="store_true")
+        if command in ("fix", "run", "verify"):
+            parser.add_argument("--key-env", metavar="NAME",
+                                help="对象格式的凭证环境变量名，写入引用或确认已有引用，不传值")
         if command in ("verify", "run"):
             parser.add_argument("--image", action="store_true")
             parser.add_argument("--host-chat", action="store_true", help="用户同意后，另发一次无工具客户端对话")
@@ -450,8 +537,15 @@ def main():
             parser.add_argument("--no-book", action="store_true")
         if command == "book":
             parser.add_argument("--probe-results", required=True, help="本次实测通过项的 JSON 对象")
-    args = ap.parse_args()
-    registry_id, observed, public, local = resolve(args)
+    args = ap.parse_args(argv)
+    # 跨客户端入口已选定渠道。临时套餐不能回写原登记项，按单次授权预算探测。
+    args.no_retry = resolved is not None
+    if resolved is not None:
+        if args.cmd == "book":
+            fail("book", "临时选定的渠道不能写回原登记项")
+        if args.cmd == "run":
+            args.no_book = True
+    registry_id, observed, public, local = resolved or resolve(args)
     if args.cmd == "book":
         try:
             results = json.loads(args.probe_results)
@@ -478,26 +572,43 @@ def main():
     host_path = os.path.expanduser(args.host_config)
     host, sig = read_stable(host_path)
     host_entry = find_host_entry(host, reg["modelId"])
+    source = check_key_source(host, host_entry, getattr(args, "key_env", None))
     report = {"step": args.cmd, "registryId": registry_id, "modelId": reg["modelId"],
+              "host_format": "object" if isinstance(host, dict) else "array", "key_source": source,
               **match_registry.version_info(reg)}
     if needs_channel_confirmation:
         report.update(channel_confirmation_required=True, keyIssuer=reg["keyIssuer"], url=reg["url"])
     if preview and reg["channel"] == "private-relay" and args.confirm_relay_url != reg["url"]:
         report["relay_confirmation_required"] = True
-    if host_entry and host_entry.get("apiKey") and host_entry.get("url") != reg["url"]:
+    if host_entry and any(host_entry.get(k) and host_entry[k] != reg.get(k) for k in ("channel", "keyIssuer")):
+        fail("channel", "已有条目的发卡方或渠道不一致，请在本地核对")
+    # WorkBuddy 以型号作为唯一 ID。即使还没填密钥，也不能把原有 MiMo 配置换成另一套餐。
+    mimo = domain == MIMO_PAYG_HOST or domain in MIMO_PLAN_HOSTS
+    if host_entry and (host_entry.get("apiKey") or (mimo and host_entry.get("url"))):
         old_url = host_entry.get("url")
-        if not old_url or channel_endpoint(old_url) != channel_endpoint(reg["url"]):
-            fail("channel", "已有条目的凭证对应另一渠道或套餐，请在宿主本地核对端点并重新指定凭证")
+        if not isinstance(old_url, str) or channel_endpoint(old_url) != channel_endpoint(reg["url"]):
+            fail("channel", "已有同名条目的端点或套餐不同，已保留原配置，请在客户端核对")
+    key = None
+    if args.cmd in ("verify", "run") and not preview:
+        if source == "environment" and not args.key_env:
+            fail("credential", "请用 --key-env 确认该渠道的环境变量名，不要提供变量值", need_key_env=True)
+        # 只取调用者明确指定的变量，不能由项目配置决定读取哪个变量。探测复用同一份值。
+        key = os.environ.get(args.key_env) if args.key_env else (host_entry or {}).get("apiKey")
+        if key and not key_matches_channel(reg, key):
+            fail("channel", "小米密钥与所选计费渠道不符，未写入或发送。", status="channel_mismatch")
     if args.cmd == "inspect":
         defects = diagnose(reg, host_entry)
+        if isinstance(host, dict) and reg["modelId"] not in host["availableModels"]:
+            defects.append({"field": "availableModels", "action": "将目标型号加入可用列表"})
         emit(dict(report, ok=True, host_entry_found=host_entry is not None, defects=defects,
                   host_config=host_path, confidence=reg.get("confidence"), lastVerified=reg.get("lastVerified"),
                   summary="已检查目标条目，发现 %d 项待补或差异" % len(defects)))
         return
     if args.cmd in ("fix", "run"):
-        host, changes, created = apply_fix(reg, host, host_path, args.dry_run, sig)
+        host, changes, created = apply_fix(reg, host, host_path, args.dry_run, sig, args.key_env)
         host_entry = find_host_entry(host, reg["modelId"])
-        need_key = not bool(host_entry.get("apiKey"))
+        report["key_source"] = check_key_source(host, host_entry, args.key_env)
+        need_key = report["key_source"] == "missing"
         if args.cmd == "fix" or args.dry_run:
             emit(dict(report, ok=True, dry_run=args.dry_run, created=created, changed=changes,
                       planned_fix=changes if args.dry_run else [], need_key=need_key,
@@ -508,7 +619,7 @@ def main():
             fail("run", "已准备本地配置，待在宿主填入凭证", status="needs_key", need_key=True,
                  registryId=registry_id, modelId=reg["modelId"], fix_applied=changes,
                  **match_registry.version_info(reg))
-    result = verify(reg, host_path, host_entry, domain, args)
+    result = verify(reg, host_path, host_entry, domain, args, host=host, key=key, applied=report.get("fix_applied"))
     report.update(result)
     if args.cmd == "run":
         passed = {k: v for k, v in result["probes"].items() if v == "ok-200"}

@@ -8,7 +8,7 @@
 
 ## 安装
 
-### 方式一：npx（推荐，自动安装到 ~/.claude/skills/）
+### 方式一：npx（按提示选择目标 Agent 和安装范围）
 
 ```bash
 npx skills add sichenai/sichen-skills
@@ -41,6 +41,8 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 
 版本号在各 Skill 的文件头，model-connector 使用 `metadata.version`。model-connector 的自动接入需要安装完整目录，单独复制说明文件只提供手动操作指引。
 
+例如把完整的 `model-connector` 文件夹放到 Codex 的 `~/.agents/skills/` 或 Claude Code 的 `~/.claude/skills/`。已有同名目录时先保留私人配置。重启会话后可以说“用 model-connector 给 Claude Code 加一个小米 MiMo Pro，我用中国区 Token Plan。先预览，保留原来的默认模型。” 不用把密钥发给助手。
+
 ## Skill 清单
 
 | Skill | 一句话 | 适用场景 |
@@ -50,7 +52,7 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 | [clarify-until-clear](./skills/clarify-until-clear/SKILL.md) | 反复澄清确认模式：只在"不问就很可能做错"时提问，最小充分提问，收敛后动手 | 需求模糊、意图不明、大任务启动前 |
 | [browser-login-reuse](./skills/browser-login-reuse/SKILL.md) | 浏览器自动化登录态复用：Chrome 登录一次导出 storageState，之后跨会话注入复用，AI 替你操作需要登录的网站 | 控制台查额度、面板配置、表单提交、上传文件等事务性操作 |
 | [adversarial-review](./skills/adversarial-review/SKILL.md) | 对抗性审查（AI 审 AI）：攻击者视角验收 AI 交付的方案/设计/代码——先核验交付真实性（需求缩水/虚假声明/幻觉依赖），再做四维破坏测试，输出带攻击路径和风险定级的报告 | agent 交付后验收、跨工具方案把关、交接文档核验 |
-| [model-connector](./skills/model-connector/SKILL.md) | 按用途选模型、核对 Key 渠道，给 WorkBuddy 配置并分别验证接口回复、客户端加载和实际对话。其他客户端提供适配参数。 | 找免费 API、接入第三方模型、排查原有连接、验证识图与工具能力。覆盖范围见[公开模型表](./skills/model-connector/models_registry.json)。 |
+| [model-connector](./skills/model-connector/SKILL.md) | 按用途选模型、核对 Key 渠道，在 WorkBuddy、Codex CLI、Claude Code、OpenCode、OpenClaw 添加模型。前 3 种可按条件验证客户端对话。[范围与条件](./skills/model-connector/references/clients.md) | 找免费 API、接入第三方模型、排查原有连接、验证识图与工具能力。覆盖范围见[公开模型表](./skills/model-connector/models_registry.json)。 |
 
 ## 设计原则
 

@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-15.1",
+  "version": "2026-12-22.1",
   "scope": "public",
   "note": "随 skill 分发的公共模型注册表：收录公开可申请的厂商直连和云托管渠道，各条目注明对应的凭证发放方与套餐。本表是消除「读文档+追问参数」摩擦的【起点假设】，非最终权威——写入宿主配置前，skill 必须按 SKILL.md 的验证说明 按探针分级校验（捕获虚标与漂移）。个人中转和私有配置放 models_registry.local.json（分发打包时必须排除该文件）。字段说明：`confidence`（tested=实测 / documented=文档确认 / estimate=估值）；`lastVerified`（YYYY-MM-DD 或 YYYY-MM，最近一次实证/核验日期，粗粒度月份按从严判级处理）；`probe`（结构化探针记录：outputTested/outputRejected=输出上限二分实测值/被拒值，imageInput=ok-200 或 rejected-<HTTP码>，toolCall=ok-200 / no-tool-call / rejected-<HTTP码>，contextTotal/contextPolicy=合计口径上下文及其政策）；`quirks`（请求/响应方言例外，如 reasoning 参数方言、强制思考模式）；`altProtocol`（厂商双协议端点：{protocol,url,status}，status=documented-未实测 的必须先探针）；`freeTier` + `freeTierCheckedOn`（免费状态及核验日期，成对出现）；`tombstone`+`removedOn`+`removedBy`（local 表内已停支持条目：不再维护、不做时效核验，命中即告知已移除并转免费发现层，历史探针数据仅供复活复核）。顶层 `trustedDomains` 为各厂商已知官方域名白名单（仅收录本表/私表内出现且经实证的域名，新厂商按 Step 1 文档补录并注明来源；随条目停支持同步移除）——带 key 的请求发往白名单外域名 = 升级为用户显式确认。顶层 `retiredModels` 数组为已下架/停止免费的模型墓碑：命中精确退役型号后说明退役渠道，优先展示官方 successor 与 source，用户有免费需求时再发现免费模型；`recheckAfter` 之前免复核，之后可应用户质疑实时复核一次。渠道三元结构字段：`channel`（direct=厂商直连，key=模型原厂发放 / cloud-hosted=云厂商托管渠道，key=云厂商发放，模型是别家的 / private-relay=私有中转，仅 local 表）；`keyIssuer`（该条目要求谁发的 key，字符串）；`channelNote`（渠道差异备注，key 错配症状）。【渠道铁律】快路径命中后必须向用户核对 key 发卡方与 keyIssuer 一致——云厂商 key 发往厂商直连端点（或反向）必 401，这不是 key 本身的问题。",
   "matchRule": "按条目 id 合并公共表与本地覆盖表，去口语前后缀、忽略大小写、统一空格和连字符。品牌词先查官方目录。精确匹配条目 id、modelId、aliases 和跨渠道名称 channelAliases。同名多渠道按发卡方选。退役仅按确切 id 或别名认定，限公告涉及的渠道。精确名称未命中时才查在用条目子串。currentVersion 完整发布名及 versionPrefixes 拼上该版本末尾的四位日期只参与精确匹配。请求只传该渠道的 modelId。版本以 versionCheckedOn 当天的 versionSource 为准。公共表不可读时返回 registry_unavailable，缺可选本地表时使用公共表。",
@@ -75,6 +75,11 @@
     ],
     "bytedance": [
       "ark.cn-beijing.volces.com"
+    ],
+    "xiaomi-token-plan": [
+      "token-plan-cn.xiaomimimo.com",
+      "token-plan-sgp.xiaomimimo.com",
+      "token-plan-ams.xiaomimimo.com"
     ]
   },
   "models": {
@@ -107,7 +112,8 @@
           "toolCall": true,
           "imageInput": "假接受（同 OpenAI 门）",
           "claudeAliasMap": "claude-sonnet-4-5→deepseek-v4-flash 实测回显证实；乱名 400 拒绝（文档『自动映射』表述不准）"
-        }
+        },
+        "auth": "x-api-key"
       },
       "verifiedBy": "用户实证配置 (2026-08)，官方公开端点；探针全量回填 2026-09-09（outputTested 384000 / toolCall / imageInput 假接受标注）。2026-09-10 官方曾宣布 9/14 下线并路由至 V4.1-Flash，9/11 官方撤回——继续服务、计费不变（api-docs.deepseek.com/quick_start/pricing 2026-09-18 fetch，脚注2）。V4.1-Pro 未发布前请求可能被路由到 V4.1-Flash 按 Flash 价计费，接入后建议留意账单",
       "channel": "direct",
@@ -116,7 +122,17 @@
         "outputTested": 384000,
         "imageInput": "fake-accept（200 但图片未进模型，reasoning_content 自述 We don't have image）",
         "toolCall": "ok-200"
-      }
+      },
+      "altProtocols": [
+        {
+          "protocol": "openai-responses",
+          "url": "https://api.deepseek.com",
+          "auth": "Bearer",
+          "status": "documented-未实测",
+          "source": "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+          "checkedOn": "2026-12-22"
+        }
+      ]
     },
     "kimi-k3": {
       "aliases": [
@@ -197,7 +213,25 @@
       "verifiedBy": "实时 API 探针实测 (2026-09-22，key 管道读入不落盘)：smoke 200（model 回显 mimo-v2.6-flash）；图片 200 且 reasoning_content 自述识别红色（真多模态）；tool 200 正确发起 get_weather；maxOutputTokens=131072 claimed_ok 一次通过。1M 输入为 OpenRouter 元数据 + 家族档口径（未做输入探针，接入时按需复验）；2026-09-22 发布（IT之家/搜狐/traictory 多源一致），定价沿用 V2.5（Flash ¥1/¥2 每百万），309B-A15B MoE | fast_connect 2026-10-27 复验：",
       "familyNote": "V2.6 双版本之均衡档（309B-A15B，原生全模态：文/图/视频/音频输入）；⚠️ 能力反转警示：v2.6 全系全模态，v2.5-pro 纯文本——禁止从 v2.5-pro 套「不支持图片」；Pro-UltraSpeed 档（10 倍价最高 20 倍速）未收录，需要时走读文档流程",
       "channel": "direct",
-      "keyIssuer": "小米 MiMo 开放平台"
+      "keyIssuer": "小米 MiMo 开放平台按量付费",
+      "altProtocols": [
+        {
+          "protocol": "openai-responses",
+          "url": "https://api.xiaomimimo.com/v1",
+          "auth": "Bearer",
+          "status": "documented-未实测",
+          "source": "https://mimo.mi.com/docs/zh-CN/integration/codex-configuration",
+          "checkedOn": "2026-12-22"
+        },
+        {
+          "protocol": "anthropic-compatible",
+          "url": "https://api.xiaomimimo.com/anthropic",
+          "auth": "Bearer",
+          "status": "documented-未实测",
+          "source": "https://mimo.mi.com/docs/zh-CN/integration/claudecode",
+          "checkedOn": "2026-12-22"
+        }
+      ]
     },
     "mimo-v2.6-pro": {
       "aliases": [
@@ -233,7 +267,25 @@
       "verifiedBy": "实时 API 探针实测 (2026-09-22，同 flash 条目纪律)：smoke 200（model 回显 mimo-v2.6-pro）；图片 200 真识红；tool 200；maxOutputTokens=131072 claimed_ok 一次通过；1M 输入为 OpenRouter 元数据口径（未做输入探针）。1.02T-A42B 旗舰，AA 智能指数 v4.3.2 得 46 分（当前开源权重最高，超 Kimi K3/GLM-5.3）；2026-10-09 全量探针复验（smoke/output-limit/image/tool/stream 五项 200，maxOutputTokens=131072 claimed_ok 一次通过，图片识别正常，流式 SSE 正常），能力与上限无漂移；同日已同步宿主 local 覆盖表",
       "familyNote": "小米官方在 V2.5-Pro 退役公告中指定的替代型号。V2.6-Pro 支持多模态输入。",
       "channel": "direct",
-      "keyIssuer": "小米 MiMo 开放平台"
+      "keyIssuer": "小米 MiMo 开放平台按量付费",
+      "altProtocols": [
+        {
+          "protocol": "openai-responses",
+          "url": "https://api.xiaomimimo.com/v1",
+          "auth": "Bearer",
+          "status": "documented-未实测",
+          "source": "https://mimo.mi.com/docs/zh-CN/integration/codex-configuration",
+          "checkedOn": "2026-12-22"
+        },
+        {
+          "protocol": "anthropic-compatible",
+          "url": "https://api.xiaomimimo.com/anthropic",
+          "auth": "Bearer",
+          "status": "documented-未实测",
+          "source": "https://mimo.mi.com/docs/zh-CN/integration/claudecode",
+          "checkedOn": "2026-12-22"
+        }
+      ]
     },
     "hunyuan-turbos-latest": {
       "aliases": [

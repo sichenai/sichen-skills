@@ -35,7 +35,7 @@ import urllib.request
 import zlib
 
 BACKOFFS = [2, 8, 30]
-UA = "model-connector-probe/1.24"
+UA = "model-connector-probe/1.25"
 # Leave room for providers that count reasoning and the visible answer together.
 SHORT_REPLY_TOKENS = 256
 

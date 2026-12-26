@@ -3,10 +3,11 @@
 
 用法：python3 match_registry.py "用户口语模型名" [--dir SKILL目录]
 退出码：0=唯一可用条目，1=未命中，2=需要选型号或渠道，3=渠道已退役，
-4=注册表不可读，5=本地渠道停用。
+4=注册表不可读，5=本地渠道停用，6=需核实旧渠道。
 """
 
 import argparse
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -48,6 +49,22 @@ def version_names(entry):
         names.extend(f"{prefix} {suffix.group(1)}" for prefix in entry.get("versionPrefixes", []))
     # “版”只修饰明确登记的版本。全局剥掉它会让“0731版”模糊命中腾讯渠道。
     return [name + ending for name in names for ending in ("", "版", "版本", " 版", " 版本")]
+
+
+def review_reason(entry, official=None, today=None):
+    """计划下线日只触发人工复核，不把停止新购当成服务已经关闭。"""
+    if entry.get("reviewRequired"):
+        return str(entry["reviewRequired"])
+    if entry.get("channel") == "private-relay":
+        return None
+    if official and official.get("reviewRequired"):
+        return str(official["reviewRequired"])
+    today = today or datetime.now(timezone(timedelta(hours=8))).date()
+    for source in (entry, official or {}):
+        deadline = source.get("lifecycle", {}).get("retiredOn")
+        if deadline and today >= date.fromisoformat(deadline):
+            return "已到计划停服日。请先核对最新公告，不能自动沿用旧地址。"
+    return None
 
 
 def retirement_for(mid, entry, retirements):
@@ -92,6 +109,9 @@ def match(public, local, phrase):
     models = {mid: item for mid, item in models.items()
               if retirement_for(mid, item, retirements) is None}
     query = normalize_query(phrase)
+    held = {mid: entry for mid, entry in models.items()
+            if review_reason(entry, public["models"].get(mid))}
+    models = {mid: entry for mid, entry in models.items() if mid not in held}
     if query:
         brands = {**public.get("brandAliases", {}), **local.get("brandAliases", {})}
         for brand, aliases in brands.items():
@@ -109,8 +129,16 @@ def match(public, local, phrase):
                            "detail": "公告涉及的渠道已退役。请确认是否使用仍列出的其他渠道。"}
             return 3, {**retired[0], "status": "tombstone",
                        "detail": "该渠道的型号已退役。展示官方替代型号及来源，等待用户选择。"}
+        pending, _ = match_entries(held, query, exact=True)
+        if pending and (not hits or any(norm(h["id"]) == query for h in pending)):
+            return 6, {"status": "review_required", "hits": [], "held": [x["id"] for x in pending],
+                       "detail": "旧登记项需要重新核实，先核对发卡方与域名，不能自动迁移。"}
         if not hits and not disabled:
             hits, disabled = match_entries(models, query, exact=False)
+        if pending and hits:
+            return 2, {"status": "ambiguous", "intent": "channel", "hits": hits,
+                       "held": [x["id"] for x in pending],
+                       "detail": "同名旧渠道待复核。请确认新渠道和凭据来源，明确选择可用的登记项。"}
         if len(hits) == 1:
             hits[0]["entry"] = models[hits[0]["id"]]
             return 0, {"status": "unique", "hits": hits}

@@ -115,7 +115,7 @@ class ConnectTests(unittest.TestCase):
 
     def test_unsupported_protocol_never_falls_back_to_chat(self):
         for client in ("codex", "claude-code"):
-            self.run_cli("--client", client, "--write", "--verify", model="qwen-plus", code=1)
+            self.run_cli("--client", client, "--write", "--verify", model="qwen-max", code=1)
             self.run_cli("--client", client, "--protocol", "chat", "--write", code=1)
         self.assertEqual(self.run_cli("--client", "cursor")["status"], "parameters")
         self.run_cli("--client", "cursor", "--write", code=1)

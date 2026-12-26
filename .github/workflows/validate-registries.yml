@@ -13,15 +13,24 @@ on:
       - ".github/workflows/validate-registries.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 Hermes 配置测试依赖
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
       - name: Validate model-connector registries
         run: |
           python3 skills/model-connector/scripts/validate_registry.py \
             skills/model-connector/models_registry.json
           python3 skills/model-connector/scripts/build_gemini_pack.py downloads/model-connector-gemini.zip --check
+          python3 -B skills/model-connector/scripts/check_matrix.py --check
           python3 -m py_compile skills/model-connector/scripts/*.py
           python3 -m unittest discover -s skills/model-connector/tests

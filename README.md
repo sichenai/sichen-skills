@@ -41,11 +41,17 @@ Skill 是静态文件，**无自动更新机制**——按你的安装方式手�
 
 版本号在各 Skill 的文件头，model-connector 使用 `metadata.version`。model-connector 的自动接入需要安装完整目录，单独复制说明文件只提供手动操作指引。
 
-### model-connector v1.24.0
+### model-connector v1.25.0
+
+先查具体型号能不能接，再决定是否修改。比如“用 model-connector 查一下我在百炼北京按量开的 qwen3.8-max，能接 Codex 和 Claude Code 吗？先别写配置。” 也可以说“刚刚接口有回复，Claude Code 没回，只补测客户端那一步”。
+
+- [默认配置对照表](./skills/model-connector/references/compatibility.md)列出可预览的组合、待核与暂停项。具体账号仍需验证。
+- [排错与补测](./skills/model-connector/references/troubleshooting.md)说明如何区分本机设置、密钥、额度和客户端问题。新版入口写入有变化时提供[恢复编号](./skills/model-connector/references/recovery.md)，保留后续改动。
+- [维护者复查](./skills/model-connector/references/catalog-maintenance.md)对照厂商公开文档和下线计划。需要确认的变动只提醒，不会自动改用另一个付费渠道。
 
 用能运行本机脚本的助手安装完整的 [model-connector](./skills/model-connector/SKILL.md)。比如把整个目录放进 `~/.agents/skills/`，再到助手的技能列表里核对。已有安装先备份，保留 `models_registry.local.json`。例句：“用 model-connector 给这台电脑上的 ZCode 加一个 DeepSeek 官网的 Flash，先让我看改动，保留默认模型。”
 
-- **新增本地配置**。ZCode、MiMo Code、Hermes Agent。Hermes 自动合并 YAML 需要 PyYAML，缺少时返回设置片段。支持的 Antigravity CLI 可另存 Gemini API 会话设置。
+- **本地配置**。支持 ZCode、MiMo Code、Hermes Agent、Codex CLI、Claude Code、WorkBuddy、OpenCode 和 OpenClaw。Hermes 自动合并 YAML 需要 PyYAML，缺少时返回设置片段。支持的 Antigravity CLI 可另存 Gemini API 会话设置。
 - **只给填写指引**。Xiaomi MiMo 桌面版和 Cursor。小米账号授权由本人处理。
 - **Gemini 应用**。直接[下载 Gemini 轻量包](https://github.com/sichenai/sichen-skills/raw/main/downloads/model-connector-gemini.zip)，按[上传说明](./skills/model-connector/references/google.md)创建技能。仅含两份文本，不能发送测试或改本机配置。不要上传个人安装目录。
 

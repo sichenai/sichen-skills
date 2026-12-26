@@ -155,6 +155,14 @@ def endpoint_for(entry, protocol, *, prefer_api_key=False):
     return base, base + suffix, auth
 
 
+def evidence_for(entry, protocol):
+    kind = "gemini-native" if protocol == "gemini" else PROTOCOLS[protocol][0]
+    for route in [entry, *entry.get("altProtocols", []), entry.get("altProtocol") or {}]:
+        if route.get("protocol") == kind:
+            return {k: route[k] for k in ("source", "checkedOn", "status") if route.get(k)}
+    return {}
+
+
 def build(args):
     client = args.client or detect()["runtime"]
     if not client:
@@ -191,7 +199,7 @@ def build(args):
     if args.endpoint_id:
         slug += "-" + args.endpoint_id.lower()
     name = "mc-" + slug
-    vendor = entry["vendor"]
+    vendor = entry.get("vendor")
     default_env = {"google": "GEMINI_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "xiaomi": "MIMO_API_KEY",
                    "xiaomi-token-plan": "MIMO_TOKEN_PLAN_KEY"}.get(vendor)
     env = args.key_env or (default_env if not local else None) or name.upper().replace("-", "_") + "_API_KEY"
@@ -214,6 +222,13 @@ def build(args):
     result = dict(client=client, registryId=rid, provider=name, modelId=model, protocol=protocol,
                   base_url=base, url=url, auth=auth, keyIssuer=entry.get("keyIssuer", "用户确认的私有中转"), key_env=env,
                   path=str(path) if path else None, **match_registry.version_info(entry))
+    if not private:
+        evidence = evidence_for(entry, protocol)
+        if evidence:
+            result["documentation"] = evidence
+        life = entry.get("lifecycle") or public["models"].get(rid, {}).get("lifecycle")
+        if life:
+            result["lifecycle"] = life
     if reason:
         result["reason"] = reason
     if private or specific:

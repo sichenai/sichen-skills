@@ -57,7 +57,8 @@ class RegistryTests(unittest.TestCase):
                 self.assertTrue(all(h["keyIssuer"] for h in result["hits"]))
         code, result = match("腾讯 token plan deepseek v4 flash")
         self.assertEqual((code, result["hits"][0]["vendor"]), (0, "tencent-cloud"))
-        self.assertEqual(result["hits"][0]["modelId"], "deepseek/deepseek-v4-flash-0731")
+        self.assertEqual(result["hits"][0]["modelId"], "deepseek/deepseek-flash")
+        self.assertEqual(result["hits"][0]["id"], "tencent-tokenhub-deepseek-flash")
         self.assertIsNone(result["hits"][0].get("currentVersion"))
 
     def test_deepseek_flash_release_and_compatible_names(self):

@@ -36,7 +36,7 @@ python3 -B scripts/connect.py "mimo pro" --client claude-code --mimo-plan cn --l
 
 - 数组保留已有密钥。新增条目在客户端本机填密钥。
 - [对象格式](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/workbuddy/)要求 `models` 和 `availableModels` 两个列表。支持引用时给新条目加 `--key-env DEEPSEEK_API_KEY`，只写变量引用，验证时再传同一变量名。若桌面版不展开变量，在本地客户端填写密钥。
-- 既有 `fast_connect.py inspect/fix/verify/run` 用法保留。旧入口的 `run` 默认会登记成功的接口验证，用 `--no-book` 关闭。跨客户端入口不自动回写公共表。非默认路径不凭本机 CodeBuddy 列表宣称实聊成功。
+- 既有 `fast_connect.py inspect/fix/verify/run` 用法保留。需要恢复编号与续测时使用 `connect.py`，旧脚本直调不提供这两项功能。旧入口的 `run` 默认会登记成功的接口验证，用 `--no-book` 关闭。跨客户端入口不自动回写公共表。非默认路径不凭本机 CodeBuddy 列表宣称实聊成功。
 
 ## Cursor
 

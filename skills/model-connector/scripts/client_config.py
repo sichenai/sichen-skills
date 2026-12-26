@@ -112,6 +112,53 @@ def prepare(p, entry):
     return snapshots, files
 
 
+def plan_repair(p, entry):
+    """可补全本工具生成的独立文件。不能据此覆盖改过的地址、密钥引用或自定义内容。"""
+    path = Path(p["path"])
+    expected = _codex(path, p, entry) if p["client"] == "codex" else {path: _claude(p)}
+    before = {file: read(file) for file in expected}
+    missing = {}
+    for file, old in before.items():
+        if old is None:
+            missing[file.name] = ["新建文件"]
+            continue
+        if old == expected[file]:
+            continue
+        if not old.strip():
+            raise ValueError("发现空的同名文件，请先核对文件来源。")
+        if file.suffix == ".toml":
+            lines = expected[file].splitlines(keepends=True)
+            # 不改变已有任何一行。只允许补回缺失的一段完整设置，确保可逐字节撤销。
+            match = any(b"".join(lines[:a] + lines[b:]) == old
+                        for a in range(len(lines)) for b in range(a + 1, len(lines) + 1))
+            if (match and b"base_url = " in old and b"env_key = " in old
+                    and b"model_provider = " in old and b"[model_providers." in old):
+                missing[file.name] = [line.split(b" = ", 1)[0].decode() for line in lines
+                                      if line.strip() and line not in old.splitlines(keepends=True)]
+                continue
+        else:
+            original = json.loads(old.decode(), object_pairs_hook=_unique)
+            target = json.loads(expected[file])
+            if file.name.endswith(".models.json"):
+                prior = original.get("models") if isinstance(original, dict) else None
+                if (isinstance(prior, list) and len(prior) == 1 and isinstance(prior[0], dict)
+                        and set(original) == {"models"} and prior[0].get("slug") == p["modelId"]
+                        and all(k in target["models"][0] and json.dumps(v) == json.dumps(target["models"][0][k])
+                                for k, v in prior[0].items())):
+                    missing[file.name] = sorted(set(target["models"][0]) - set(prior[0]))
+                    continue
+            elif (isinstance(original, dict) and original.get("model") == p["modelId"]
+                    and set(original) <= {"model", "env"} and isinstance(original.get("env", {}), dict)
+                    and all(target["env"].get(k) == v and k in target["env"]
+                            for k, v in original.get("env", {}).items())):
+                missing[file.name] = sorted(set(target["env"]) - set(original.get("env", {})))
+                continue
+        raise ValueError("发现用户自定义或渠道差异，不能自动修复，请保留原配置并手动核对。")
+    if missing:
+        p["repair_fields"] = {name: fields or ["仅格式差异"] for name, fields in missing.items()}
+    return before, expected
+
+
 def check(files):
     if any(read(path) != expected for path, expected in files.items()):
         raise ValueError("配置已变化或尚未写入，请重新预览，不覆盖外部修改。")

@@ -1,8 +1,8 @@
 ---
 name: model-connector
-description: 用户要把第三方或自建模型接进 AI 客户端、修复接入故障、核实特定模型能力，或寻找符合预算的模型 API 时使用。支持 ZCode、MiMo Code、Hermes、Codex CLI、Claude Code、WorkBuddy、OpenCode、OpenClaw 和有条件的 Antigravity CLI 配置。小米桌面版和 Cursor 给操作指引，Gemini 应用有独立轻量包。
+description: 查询指定渠道能否接入、配置模型、诊断报错、修复或撤销本次配置、补测失败步骤，或按预算选模型时使用。支持 ZCode、MiMo Code、Hermes、Codex CLI、Claude Code、WorkBuddy、OpenCode、OpenClaw 和有条件的 Antigravity CLI 配置。小米桌面版和 Cursor 给操作指引，Gemini 应用有独立轻量包。
 metadata:
-  version: "1.24.0"
+  version: "1.25.0"
 ---
 
 # 自定义大模型接入工程师
@@ -12,6 +12,13 @@ metadata:
 - **选模型**。例如“想找个免费的，能看截图”。直接查候选，先按图片输入、工具调用、预算等硬条件筛，再给两三个选择、理由、日期和来源。用户选好并要求接入后再检查客户端。
 - **接模型**。确定目标客户端、确切型号和 Key 发放渠道。若提到同事、另一台设备、远程机器，先确认配置应该落在哪台设备。区分能读写配置、只有设置表单、平台固定模型三种情况。缺证据时询问一次。
 - **修现有连接**。先问哪一步以前能用、现在的具体错误，复用已有配置和已获授权的验证。用目标客户端重试出问题的步骤，已有证据足够就保留。不要因旧型号下线自动更换渠道或付费方式。
+
+## 只做用户需要的那一步
+
+- 只问能否使用时运行 `python3 -B scripts/connect.py 型号 --compatibility --client 客户端`。只查公开资料，注明前提和缺证项。不要为了回答兼容性问题打开用户的配置。需要大范围对照时读[八款助手的默认配置对照](references/compatibility.md)。
+- 原来能用、现在报错时先 `--diagnose`。已有错误码可加 `--http-status 401`。告诉用户已经查到什么和下一步。只在用户明确同意后，用 `--repair --write` 修复预览中的已知差异。未知设置、账号、密钥和渠道冲突保留原样。
+- 接口已通时，只补测尚未通过且获得授权的步骤。按[排查与续测说明](references/troubleshooting.md)用 `--resume 续测编号` 搭配 `--image` 或 `--host-chat`。有效期从首次通过算 30 分钟。沿用结果不能说成刚刚重测。没有有效记录时先核对变化与调用预算。
+- 写入有变化时，把 `restore_id` 和受影响的文件告诉用户。要求撤销时先用 `--restore 恢复编号` 预览，经明确同意再追加 `--write`。文件后来被改过就整组停止，详见[恢复条件](references/recovery.md)。
 
 ## 选定型号和渠道
 
@@ -24,6 +31,8 @@ python3 scripts/match_registry.py "用户说的型号"
 精确型号、精确别名优先于模糊匹配。同名跨平台时核对 Key 的发放渠道以及套餐、按量付费的区别；请求时原样传厂商要求的型号，保留大小写和规定的前缀。遇到品牌词，查官方模型目录及下线公告，让用户选。遇到明确退役型号，告诉用户下线日、对应渠道和已知替代，由用户决定是否切换。遇到未收录型号，读厂商接入文档核对地址、协议、鉴权、型号及能力。
 
 **把调用名和发布版本分开。** 配置和请求用所选渠道的 `modelId`。`currentVersion` 只说明核对当天该名称指向哪个版本。例如，2026-12-15 [DeepSeek 官方模型表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)中，`deepseek-flash` 对应 `DeepSeek-V4.1-Flash-1214`。用户问最新版本或点名日期时，按 `versionSource` 复核并说明核对日期。用户要求锁定某版时，先确认该渠道能否固定版本。若只能跟随更新，说明限制，等用户选择。不要删掉日期改配其他版本，也不要把官方直连的版本套给第三方渠道。
+
+读到 `held`、`review_required`、`lifecycle` 或退役记录时，先说明适用渠道与日期。同名渠道不自动切换，停止新购不等于存量用户已经停服。证据见[阿里、腾讯与方舟](references/coverage-cn.md)和[其他渠道](references/coverage-other.md)。只有维护公共资料时才运行[资料复查](references/catalog-maintenance.md)。
 
 找免费 API 时，先说明将不带 Key 查询 OpenRouter 的公开模型目录，过滤输入和输出单价均为零的当前路由。先满足用户用途，再考虑上下文长度，说明额度限制和核验日期。指定厂商的免费档查厂商官方文档。缺少可靠的图片或工具能力信息时标明待核实。
 

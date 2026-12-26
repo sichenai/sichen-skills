@@ -10,16 +10,19 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ("modelId", "vendor", "aliases", "channel", "channelAliases", "keyIssuer", "confidence",
-          "supportsImages", "supportsToolCall", "supportsReasoning", "versionCheckedOn", "versionSource")
+          "supportsImages", "supportsToolCall", "supportsReasoning", "versionCheckedOn", "versionSource", "lifecycle")
 
 
 def catalog(src):
     if src.get("scope") != "public":
         raise ValueError("只能从公开模型表打包")
-    items = {}
+    items, paused = {}, []
     for name, entry in src["models"].items():
         if entry["channel"] not in ("direct", "cloud-hosted"):
             raise ValueError("公共包不能包含私人渠道")
+        if entry.get("reviewRequired"):
+            paused.append(name)
+            continue
         out = {k: entry[k] for k in PUBLIC if k in entry}
         out["endpoints"] = []
         for route in [entry, *entry.get("altProtocols", []), entry.get("altProtocol")]:
@@ -33,7 +36,7 @@ def catalog(src):
         items[name] = out
     retired = [{k: t[k] for k in ("id", "vendor", "retiredOn", "successor", "aliases") if k in t}
                for t in src.get("retiredModels", [])]
-    return {"version": src["version"], "models": items, "retiredModels": retired}
+    return {"version": src["version"], "models": items, "retiredModels": retired, "paused": paused}
 
 
 def archive():

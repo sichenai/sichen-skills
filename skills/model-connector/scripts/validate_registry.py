@@ -129,6 +129,25 @@ def check_entry(mid, m, errors, warns, where, allowed):
         alternatives = []
     if m.get("altProtocol") is not None:  # 保留旧表的单个备用端点。
         alternatives = [m["altProtocol"], *alternatives]
+    if where == "public":
+        seen = set()
+        for route in [m, *alternatives]:
+            if not isinstance(route, dict):
+                continue
+            kind = route.get("protocol")
+            if not isinstance(kind, str) or kind in seen:
+                errors.append(tag + " 缺少协议或同一登记项重复声明协议")
+            else:
+                seen.add(kind)
+            if not host_of(route.get("source")) or not valid_day(route.get("checkedOn")):
+                errors.append(tag + " 每种协议均需官方 HTTPS 来源和核实日期")
+            if not route.get("auth"):
+                errors.append(tag + " 缺少协议认证方式")
+        life = m.get("lifecycle")
+        if life is not None and (not isinstance(life, dict) or not host_of(life.get("source"))
+                or not valid_day(life.get("retiredOn")) or not valid_day(life.get("newAccessEnds"))
+                or life["newAccessEnds"] > life["retiredOn"]):
+            errors.append(tag + " 生命周期需要来源和有序的真实日期")
     for alt in alternatives:
         if not isinstance(alt, dict) or not alt.get("protocol") or not host_of(alt.get("url")):
             errors.append(tag + " 备用端点须含 protocol 与 https url")

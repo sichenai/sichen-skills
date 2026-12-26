@@ -244,7 +244,8 @@ class FastConnectTest(unittest.TestCase):
         self.save(self.host, {"models": [target], "availableModels": []})
         for args in (("inspect",), ("run", "--dry-run")):
             code, report = self.invoke(*args)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
+            self.assertEqual(report["step"], "domain")
             self.assertNotIn("offline-fixture", json.dumps(report))
 
     def test_object_concurrent_change_to_unrelated_field_stops_write(self):

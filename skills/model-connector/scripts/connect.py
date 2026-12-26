@@ -16,6 +16,9 @@ import fast_connect as wb
 import routes
 import google_client
 import mimo_clients
+import diagnosis
+import recovery
+import resume
 
 
 def parse(argv):
@@ -37,7 +40,39 @@ def parse(argv):
     ap.add_argument("--image", action="store_true", help="已获准追加一次图片请求")
     ap.add_argument("--host-chat", action="store_true", help="已获准追加一次客户端对话，实际请求数取决于客户端")
     ap.add_argument("--launch", action="store_true", help="用户在本机用独立配置打开 Claude Code 或 Antigravity CLI")
+    ap.add_argument("--compatibility", action="store_true", help="只读公开表，比较型号、渠道与客户端，不访问用户配置")
+    ap.add_argument("--diagnose", action="store_true", help="只读本机配置，定位缺少的步骤，不发请求")
+    ap.add_argument("--http-status", type=int, help="诊断时提供已观察到的 400 至 599 错误码")
+    ap.add_argument("--repair", action="store_true", help="只补缺失项或已识别的配置差异，先预览，加 --write 才修复")
+    ap.add_argument("--resume", metavar="ID", help="凭近期成功的文本验证，只补测 --image 或 --host-chat")
+    ap.add_argument("--restore", metavar="ID", help="预览指定编号的撤销操作，确认后再加 --write")
     args = ap.parse_args(argv)
+    if args.restore is not None:
+        if not args.restore or any(v is not None and v is not False for k, v in vars(args).items()
+                                   if k not in ("restore", "write")):
+            raise ValueError("--restore 只能单独预览，或与 --write 一起执行。")
+        return args
+    if args.http_status is not None and (not args.diagnose or not 400 <= args.http_status <= 599):
+        raise ValueError("请将 400 至 599 之间的错误码与 --diagnose 一起使用。")
+    if args.repair and (not args.client or args.client in routes.FORM_CLIENTS or args.client == "params"
+                        or args.verify or args.image or args.host_chat or args.resume is not None or args.launch
+                        or args.compatibility or args.diagnose or args.clients or args.detect):
+        raise ValueError("修复只面向明确指定的本地客户端，请先单独预览，核对后加 --write。")
+    if args.compatibility or args.diagnose:
+        if (args.write or args.verify or args.launch or args.host_chat or args.image or args.resume is not None
+                or args.detect or args.clients or (args.compatibility and args.diagnose)):
+            raise ValueError("兼容性检查和诊断都是独立的只读操作。")
+        if args.diagnose and args.http_status and not args.phrase and not args.id:
+            return args
+        if args.compatibility:
+            if any((args.confirm_channel_url, args.confirm_relay_url, args.key_env, args.host_config)):
+                raise ValueError("公开兼容性检查不使用本机路径、凭证或私有端点。")
+            return args
+    if args.resume is not None:
+        if (not args.resume or not (args.host_chat or args.image) or args.verify or args.write or args.launch
+                or args.detect or args.clients or not args.client):
+            raise ValueError("续测需指定同一客户端和型号，搭配 --image 或 --host-chat，不要重复加 --verify 或 --write。")
+        args.verify = True
     args.action = ("launch" if args.launch else "run" if args.write and args.verify else
                    "apply" if args.write else "verify" if args.verify else "plan")
     if args.detect or args.clients:
@@ -66,7 +101,8 @@ def parse(argv):
 def workbuddy(args, plan, resolved):
     path = Path(plan["path"])
     plan["key_env"] = args.key_env
-    if config.read(path) is None:
+    initial = config.read(path)
+    if initial is None:
         if args.action != "plan":
             raise ValueError("请先在 WorkBuddy 打开模型设置，确认现有模型列表。")
         return 0, dict(plan, status="parameters", summary="未找到现有模型列表，请在客户端确认配置路径。")
@@ -80,11 +116,25 @@ def workbuddy(args, plan, resolved):
     for flag in ("image", "host_chat"):
         if getattr(args, flag):
             cli.append("--" + flag.replace("_", "-"))
+
+    def write_host(updated):
+        data = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+        remember_change(plan, {path: initial}, {path: data})
+
+    def verify_host(host, key, domain, report):
+        if not isinstance(key, str) or not key or re.search(r"\s|\x00|\$\{", key):
+            return 2, dict(report, status="needs_key", summary="请在本机补充对应渠道的密钥。")
+        raw = config.read(path)
+        if not raw or json.loads(raw, object_pairs_hook=wb.unique_object) != host:
+            raise ValueError("验证前配置发生变化，已停止。")
+        plan.update(report)
+        return verify(args, plan, key, domain, {path: raw})
+
     stream = io.StringIO()
     code = 0
     with contextlib.redirect_stdout(stream):
         try:
-            wb.main(cli, resolved=resolved)
+            wb.main(cli, resolved=resolved, writer=write_host, verifier=verify_host)
         except SystemExit as stop:
             code = stop.code
     result = json.loads(stream.getvalue())
@@ -106,9 +156,28 @@ def probe(plan, key, domain, kind):
         return "inconclusive"
 
 
+def remember_change(plan, before, files):
+    token = recovery.save(before, files, plan)
+    if token:
+        plan["restore_id"] = token
+        plan["restore_hint"] = "先用 --restore 加此编号预览。仅在确认后追加 --write 撤销。"
+
+
 def verify(args, report, key, domain, files):
-    smoke = (google_client.smoke(report, key, domain) if report["protocol"] == "gemini"
-             else probe(report, key, domain, "smoke"))
+    previous_time, image_ok, chat_ok = None, False, False
+    if args.resume:
+        previous_time, image_ok, chat_ok = resume.load(
+            args.resume, report, key, files, image_requested=args.image, chat_requested=args.host_chat)
+        report.update(reused=["smoke"], verified_at=previous_time, resume_expires=previous_time + resume.TTL)
+        if image_ok:
+            report["reused"].append("imageInput")
+        if chat_ok:
+            report["reused"].append("host_chat")
+            report["host_chat"] = dict(verified=True, loaded=True, checked=False, detail="沿用上次实聊证据")
+        smoke = "ok-200"
+    else:
+        smoke = (google_client.smoke(report, key, domain) if report["protocol"] == "gemini"
+                 else probe(report, key, domain, "smoke"))
     report["probes"] = {"smoke": smoke}
     report["api_verified"] = smoke == "ok-200"
     if not report["api_verified"]:
@@ -116,11 +185,50 @@ def verify(args, report, key, domain, files):
         if rejected and rejected[1] not in ("408", "409", "425", "429"):
             return 1, dict(report, status="api_probe_failed", summary="接口拒绝文本请求，请核对渠道和授权。")
         return 2, dict(report, status="api_inconclusive", summary="接口回复待核实，未继续调用。")
-    if args.image:
+    try:
+        config.check(files)
+    except (ValueError, OSError):
+        return 2, dict(report, status="api_verified", configuration_unconfirmed=True, summary="配置已变化，未继续调用。")
+    if args.image and not image_ok:
         image = probe(report, key, domain, "image")
         report["probes"]["imageInput"] = image
         if image != "ok-200":
+            resume.remember(report, key, files, timestamp=previous_time, chat=chat_ok)
             return 2, dict(report, status="capability_unverified", summary="文本已通，识图待核实。")
+        image_ok = True
+    if image_ok:
+        report["probes"]["imageInput"] = "ok-200"
+    try:
+        config.check(files)
+        if chat_ok:
+            return 0, dict(report, status="connected", summary="沿用上次客户端回复，本次补测识图通过。")
+        code, result = check_client(args, report, key, files)
+        config.check(files)
+    except (ValueError, OSError):
+        return 2, dict(report, status="api_verified", configuration_unconfirmed=True,
+                       summary="接口有回复，配置变化或客户端无法核对。")
+    can_test_chat = result["client"] in routes.CHAT_CLIENTS and result["status"] != "connected"
+    if can_test_chat or (not image_ok and report["protocol"] != "gemini"):
+        resume.remember(result, key, files, image_ok, previous_time, chat=result["status"] == "connected")
+    return code, result
+
+
+def check_client(args, report, key, files):
+    if args.resume and not args.host_chat:
+        return 2, dict(report, status="api_verified", summary="已沿用文本结果并补测识图。未调用客户端。")
+    if report["client"] == "workbuddy":
+        path, raw = next(iter(files.items()))
+        host = json.loads(raw)
+        if isinstance(host, dict) and report["modelId"] not in host["availableModels"]:
+            return 2, dict(report, status="api_verified", summary="接口已通，需在可用列表启用目标型号。")
+        config.check(files)
+        load, chat = wb.host_evidence(report["modelId"], str(path), args.host_chat)
+        report.update(host_load=load, host_chat=chat)
+        if chat["verified"] and load["loaded"]:
+            return 0, dict(report, status="connected", summary="WorkBuddy 中的目标模型已回复。")
+        if load["loaded"]:
+            return 2, dict(report, status="host_loaded", summary="WorkBuddy 已列出目标，实际回复待确认。")
+        return 2, dict(report, status="api_verified", summary="接口已通，WorkBuddy 加载和实聊待核对。")
     if args.host_chat:
         import client_chat
         try:
@@ -167,8 +275,15 @@ def launch_client(plan, key):
 
 
 def execute(args):
+    if args.restore is not None:
+        return 0, recovery.restore(args.restore, apply=args.write)
+    if args.compatibility:
+        import compatibility
+        return compatibility.query(args)
     if args.clients:
         return 0, routes.capabilities()
+    if args.diagnose and args.http_status and not args.phrase and not args.id:
+        return 0, dict(client=args.client, status="reported_error", summary="仅解释提供的状态码，未访问配置。")
     if args.detect:
         return 0, routes.detect()
     if args.client == "gemini" and not args.phrase and not args.id:
@@ -199,7 +314,10 @@ def execute(args):
         try:
             if p.get("reason"):
                 raise ValueError(p["reason"])
-            before, files = config.prepare(p, entry)
+            if (args.repair or args.diagnose) and client in ("codex", "claude-code"):
+                before, files = config.plan_repair(p, entry)
+            else:
+                before, files = config.prepare(p, entry)
         except (OSError, ValueError) as error:
             if not adapter:
                 raise
@@ -216,12 +334,10 @@ def execute(args):
             p["select"] = p["provider"] + "/" + p["modelId"]
         if client == "openclaw":
             p["notice"] = "网关可能自动重载，请先确认服务能读取目标环境变量。"
-            if args.write and any(os.getenv(name) == "1" for name in ("OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE")):
-                raise ValueError("OpenClaw 配置为只读或由 Nix 管理。")
         if args.action == "plan":
             return 0, dict(p, status="preview", summary="仅预览，未写入或请求模型。")
         if args.write:
-            config.save(before, files)
+            remember_change(p, before, files)
         config.check(files)
         p["configured"] = True
         if args.action == "apply":
@@ -234,14 +350,34 @@ def execute(args):
 
 
 def main(argv=None):
+    args = None
     try:
-        code, result = execute(parse(argv))
+        args = parse(argv)
+        # 旧模块的 fail() 用 SystemExit 返回 JSON。统一接回并附上诊断，不打印第二条结果。
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                code, result = execute(args)
+            except SystemExit as exc:
+                result = json.loads(out.getvalue())
+                code = exc.code
+    except resume.Invalid as error:
+        code, result = 1, dict(status="resume_invalid", summary=str(error),
+                               already_passed=isinstance(error, resume.AlreadyPassed))
     except (OSError, UnicodeError, json.JSONDecodeError):
         code, result = 1, dict(status="blocked", summary="无法安全读取或写入配置，或客户端命令不可用。")
     except ValueError as error:
         code, result = 1, dict(status="blocked", summary=str(error))
-    except (KeyError, TypeError, AttributeError, IndexError):
+    except (KeyError, TypeError, AttributeError, IndexError, RecursionError):
         code, result = 1, dict(status="blocked", summary="登记项结构异常，请核对模型表。")
+    if args and args.repair and code == 0:
+        result["repair"] = ("applied" if result.get("restore_id") else
+                            "proposed" if not args.write and (result.get("changes") or result.get("changed")
+                                                              or result.get("created")) else "unchanged")
+    if args and args.diagnose:
+        diagnosis.inspect(result, args.http_status)
+    if "diagnosis" not in result and (code or (args and args.diagnose)):
+        result["diagnosis"] = diagnosis.diagnose(result, args.http_status if args else None)
     wb.emit(result)
     return code
 

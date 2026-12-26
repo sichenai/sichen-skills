@@ -1,0 +1,63 @@
+name: model-source-review
+
+on:
+  schedule:
+    # 每周一北京时间 10:23。人工触发可用于首轮建档。
+    - cron: "23 2 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "skills/model-connector/models_registry.json"
+      - "skills/model-connector/scripts/audit_sources.py"
+      - ".github/workflows/model-source-review.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: model-connector-source-review
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 取上次主分支的复查记录
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=model-connector-sources&per_page=50" \
+            --jq '.artifacts | map(select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)) | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --name model-connector-sources --dir previous
+            test -s previous/snapshot.json
+          fi
+      - name: 核对公开资料及临期项目
+        id: review
+        run: |
+          rc=0
+          python3 -B skills/model-connector/scripts/audit_sources.py --online \
+            --previous previous/snapshot.json --output current/snapshot.json \
+            --summary current/review.md --fail-on-alert || rc=$?
+          if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+          cat current/review.md >> "$GITHUB_STEP_SUMMARY"
+          echo "review=$rc" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-connector-sources
+          path: current/
+          if-no-files-found: error
+          retention-days: 35
+      - name: 有新增差异，提示维护者人工核实
+        if: steps.review.outputs.review == '1'
+        run: |
+          echo "::error::发现新的文档变化、核对失败或临期项，详见本次运行摘要。未修改公共模型表。"
+          exit 1

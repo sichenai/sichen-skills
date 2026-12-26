@@ -214,7 +214,7 @@ def diagnose(reg, host_entry):
     return defects
 
 
-def apply_fix(reg, host, host_path, dry_run, sig_entry, key_env=None):
+def apply_fix(reg, host, host_path, dry_run, sig_entry, key_env=None, *, writer=None):
     """仅修改副本中的目标条目及其可见性，写前核对整个原文件。"""
     model_id = reg["modelId"]
     snapshot = host
@@ -238,7 +238,11 @@ def apply_fix(reg, host, host_path, dry_run, sig_entry, key_env=None):
             entry[f] = exp
     if dry_run or not (created or changed):
         return host, changed, created
-    atomic_write_json(host_path, host, expected=(sig_entry, snapshot))
+    if writer:
+        assert_not_modified(host_path, sig_entry, snapshot)
+        writer(host)
+    else:
+        atomic_write_json(host_path, host, expected=(sig_entry, snapshot))
     back = load_json(host_path)
     if back != host:
         fail("fix", "写后配置与预期不符，请重新检查宿主中的条目")
@@ -393,6 +397,9 @@ def resolve(args):
         official = public["models"].get(registry_id)
         if official and official.get("vendor") != reg.get("vendor"):
             fail("channel", "本地覆盖条目改变了原有渠道厂商，请为新渠道另建登记项")
+    if match_registry.review_reason(reg, public["models"].get(registry_id)):
+        fail("channel", "旧登记项待复核，保留现有配置，请先核对发卡方和官方地址。",
+             registryId=registry_id, status="review_required")
     local_table = load_json(os.path.join(SKILL_DIR, "models_registry.local.json")) or {}
     retired = public.get("retiredModels", []) + local_table.get("retiredModels", [])
     if match_registry.retirement_for(registry_id, reg, retired):
@@ -528,7 +535,7 @@ def verify(reg, host_path, host_entry, domain, args, *, host, key, applied=None)
             "api_verified": smoke_ok, "probes": probes, "host_load": load, "host_chat": chat}
 
 
-def main(argv=None, *, resolved=None):
+def main(argv=None, *, resolved=None, writer=None, verifier=None):
     ap = argparse.ArgumentParser(description="WorkBuddy 接入配置与分层验证")
     ap.add_argument("--host-config", default=DEFAULT_HOST, help="WorkBuddy 模型列表 JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -603,9 +610,8 @@ def main(argv=None, *, resolved=None):
         report["relay_confirmation_required"] = True
     if host_entry and any(host_entry.get(k) and host_entry[k] != reg.get(k) for k in ("channel", "keyIssuer")):
         fail("channel", "已有条目的发卡方或渠道不一致，请在本地核对")
-    # WorkBuddy 以型号作为唯一 ID。即使还没填密钥，也不能把原有 MiMo 配置换成另一套餐。
-    mimo = domain == MIMO_PAYG_HOST or domain in MIMO_PLAN_HOSTS
-    if host_entry and (host_entry.get("apiKey") or (mimo and host_entry.get("url"))):
+    # 即使未填密钥，原条目也可能属于另一个渠道。仅允许同一基址补全请求路径。
+    if host_entry and (host_entry.get("apiKey") or host_entry.get("url")):
         old_url = host_entry.get("url")
         if not isinstance(old_url, str) or channel_endpoint(old_url) != channel_endpoint(reg["url"]):
             fail("channel", "已有同名条目的端点或套餐不同，已保留原配置，请在客户端核对")
@@ -626,7 +632,7 @@ def main(argv=None, *, resolved=None):
                   summary="已检查目标条目，发现 %d 项待补或差异" % len(defects)))
         return
     if args.cmd in ("fix", "run"):
-        host, changes, created = apply_fix(reg, host, host_path, args.dry_run, sig, args.key_env)
+        host, changes, created = apply_fix(reg, host, host_path, args.dry_run, sig, args.key_env, writer=writer)
         host_entry = find_host_entry(host, reg["modelId"])
         report["key_source"] = check_key_source(host, host_entry, args.key_env)
         need_key = report["key_source"] == "missing"
@@ -640,6 +646,16 @@ def main(argv=None, *, resolved=None):
             fail("run", "已准备本地配置，待在宿主填入凭证", status="needs_key", need_key=True,
                  registryId=registry_id, modelId=reg["modelId"], fix_applied=changes,
                  **match_registry.version_info(reg))
+    if verifier:
+        if not host_entry or host_entry.get("url") != reg["url"]:
+            fail("verify", "宿主缺少目标条目或端点不一致，请先检查并修正配置")
+        if args.key_env and host_entry.get("apiKey") != "${" + args.key_env + "}":
+            fail("credential", "目标条目没有使用指定的环境变量，请先核对配置")
+        code, outcome = verifier(host, key, domain, report)
+        emit(outcome)
+        if code:
+            sys.exit(code)
+        return
     result = verify(reg, host_path, host_entry, domain, args, host=host, key=key, applied=report.get("fix_applied"))
     report.update(result)
     if args.cmd == "run":
